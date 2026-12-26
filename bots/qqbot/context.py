@@ -1,13 +1,16 @@
 import asyncio
-import mimetypes
+import shutil
 import time
 from collections import OrderedDict, deque
 from collections.abc import Awaitable, Callable, Mapping
 from datetime import datetime, timedelta, timezone
-from typing import Union
+from pathlib import Path
+from typing import Literal, Union, cast
 from urllib.parse import quote
 
 import botpy
+from attrs import evolve
+from PIL import Image as PILImage
 from botpy.interaction import Interaction
 from botpy.message import BaseMessage, C2CMessage, DirectMessage, GroupMessage, Message
 from botpy.protocol import ApiError, MediaFileType, MessageType, ReplyTarget
@@ -33,6 +36,7 @@ from core.builtins.message.elements import (
     ButtonPermission,
     ButtonFrameElement,
     ButtonRows,
+    CardElement,
     PlainElement,
     MarkdownElement,
     ImageElement,
@@ -46,10 +50,11 @@ from core.builtins.session.context import ContextManager
 from core.builtins.session.bot_state import BotState
 from core.builtins.session.features import Features
 from core.builtins.session.info import SessionInfo
-from core.config.base import CoreConfig
+from core.config.core import CoreConfig
 from core.constants.path import assets_path
 from core.logger import Logger
 from core.utils.button_runtime import register_button_rows
+from core.utils.cache import random_cache_path
 from core.utils.media import resolve_media_path
 from core.utils.random import Random
 from core.utils.table import escape_table_cell, resolve_table_columns
@@ -65,11 +70,15 @@ ACTION_TEXT_MAX_LENGTH = 100
 # at this adapter boundary before handing the payload to botpy.
 QQBOT_MAX_KEYBOARD_ROWS = 5
 QQBOT_MAX_KEYBOARD_COLUMNS = 10
-# 平台拒绝在当前场景投递：机器人被禁言、非群成员或没有主动消息权限。
-SILENT_SEND_ABORT_ERROR_CODES = frozenset({"304046", "40034101", "40034102", "40034105", "40054002", "40054003"})
+# 平台拒绝在当前场景投递：机器人被禁言、非群成员、无好友关系、用户拒收或没有主动消息权限。
+SILENT_SEND_ABORT_ERROR_CODES = frozenset(
+    {"304046", "40034101", "40034102", "40034105", "40054002", "40054003", "40054004", "40054013"}
+)
 PERMISSION_CACHE_TTL = 3600
 PERMISSION_CACHE_MAX_SIZE = 4096
 MESSAGE_ID_CACHE_MAX_SIZE = 4096
+# 群成员批量移除接口单次最多接受 20 个成员。
+GROUP_MEMBER_REMOVE_LIMIT = 20
 HIGH_PRIORITY_BURST = 5
 ADAPTER_SHUTDOWN_TIMEOUT = 10
 TYPING_EMOTE_DIR = assets_path / "emotes" / "typing"
@@ -101,16 +110,62 @@ async def _upload_media(
     return {"file_info": file_info}
 
 
-async def _upload_markdown_image(client: botpy.Client, target: ReplyTarget, *, local_path: str) -> str | None:
+async def _upload_material_image(client: botpy.Client, target: ReplyTarget, *, local_path: str) -> str | None:
     if target.scope not in ("group", "c2c"):
         return None
 
-    raw_url = (await client.upload_media_url(target, MediaFileType.IMAGE, local_path=local_path)).raw_url
-    mime_type = mimetypes.guess_type(local_path)[0] or "image/jpeg"
-    if not mime_type.startswith("image/"):
-        mime_type = "image/jpeg"
-    separator = "&" if "?" in raw_url else "?"
-    return f"{raw_url}{separator}response-content-type={quote(mime_type, safe='')}"
+    # 素材管理接口返回 qqbot-media:// 引用，由平台在消息发送时解析，无需附带响应头。
+    return (await client.upload_media_image(local_path=local_path)).url
+
+
+_QQBOT_IMAGE_EXTENSIONS = {"PNG": (".png",), "JPEG": (".jpg", ".jpeg"), "GIF": (".gif",)}
+
+
+def _convert_qqbot_image(local_path: str) -> str:
+    source = Path(local_path)
+    output = None
+    try:
+        with PILImage.open(source) as image:
+            extensions = _QQBOT_IMAGE_EXTENSIONS.get((image.format or "").upper())
+            if extensions:
+                if source.suffix.lower() in extensions:
+                    return local_path
+                output = random_cache_path(extensions[0].lstrip("."))
+                output.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(source, output)
+                return str(output)
+
+            # QQBot 支持 PNG、JPEG 和 GIF；其他动画格式仅发送首帧，透明区域使用白色背景。
+            image.seek(0)
+            if "A" in image.getbands() or image.info.get("transparency") is not None:
+                with image.convert("RGBA") as rgba:
+                    converted = PILImage.new("RGB", rgba.size, "white")
+                    converted.paste(rgba, mask=rgba.getchannel("A"))
+            else:
+                converted = image.convert("RGB")
+
+            output = random_cache_path("jpg")
+            output.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                converted.save(output, format="JPEG", quality=95, optimize=True)
+            finally:
+                converted.close()
+            return str(output)
+    except Exception:
+        if output is not None:
+            output.unlink(missing_ok=True)
+        raise
+
+
+async def _resolve_qqbot_image(element: ImageElement) -> str | None:
+    local_path = await resolve_media_path(element)
+    if local_path is None:
+        return None
+    try:
+        return await asyncio.to_thread(_convert_qqbot_image, local_path)
+    except Exception:
+        Logger.exception(f"Unable to prepare QQBot image {local_path}, skipping this element: ")
+        return None
 
 
 def _truncate_action_text(value: str, field: str) -> str:
@@ -121,11 +176,11 @@ def _truncate_action_text(value: str, field: str) -> str:
 
 
 def _render_action_text(element: ActionTextElement) -> str:
-    text = element.text.text if element.text else ""
+    text = cast(PlainElement, element.text).text if element.text else ""
     if not text:
         return ""
     attrs = [f'text="{quote(_truncate_action_text(text, "text"), safe="")}"']
-    show = element.show.text if element.show else ""
+    show = cast(PlainElement, element.show).text if element.show else ""
     if show:
         attrs.append(f'show="{quote(_truncate_action_text(show, "show"), safe="")}"')
     attrs.append(f'reference="{"true" if element.reference else "false"}"')
@@ -182,9 +237,10 @@ def _build_qqbot_keyboard(rows: list[ButtonRows], session_info: SessionInfo, tar
                             ),
                             specify_role_ids=[] if payload.permission is ButtonPermission.ALL else ["1"],
                         ),
-                        data=registered_button.url or registered_button.token,
+                        data=registered_button.url or registered_button.token or "",
                         at_bot_show_channel_list=False,
                     ),
+                    small=message_button.small,
                 )
             )
         if buttons:
@@ -306,13 +362,28 @@ def _get_client():
     return QQBotContextManager.client
 
 
+def _bot_ids(session_info: SessionInfo) -> set[str]:
+    values = (
+        session_info.bot_id,
+        (session_info.tmp or {}).get("qq_bot_uid"),
+        QQBotConfig.qq_bot_uid,
+        QQBotConfig.qq_bot_openid,
+    )
+    ids = {str(value) for value in values if value}
+    robot = getattr(QQBotContextManager.client, "_robot", None)
+    if robot is not None:
+        ids.add(str(robot.id))
+    return ids
+
+
 def _reply_target(session_info: SessionInfo, context: BaseMessage | Interaction | None = None) -> ReplyTarget:
-    scope = {
+    scope_map: dict[str, Literal["c2c", "group", "channel", "dm"]] = {
         target_c2c_prefix: "c2c",
         target_group_prefix: "group",
         target_guild_prefix: "channel",
         target_direct_prefix: "dm",
-    }.get(session_info.target_from)
+    }
+    scope = scope_map.get(session_info.target_from)
     if scope is None:
         raise ValueError(f"Unsupported QQBot target: {session_info.target_from}")
     message_id = session_info.message_id if context is not None and not isinstance(context, Interaction) else None
@@ -417,11 +488,16 @@ class QQBotContextManager(ContextManager):
 
         :param session_info: 会话信息对象
         """
-        if session_info.session_id in cls.context and session_info.session_id not in cls.context_marks_hold:
-            del cls.context[session_info.session_id]
-            Logger.trace(f"Context for session {session_info.session_id} deleted.")
-        if session_info.session_id in cls.context_marks_hold:
-            Logger.trace(f"Context for session {session_info.session_id} is held, skipping deletion.")
+        session_id = session_info.session_id
+        if session_id in cls.context_marks_active:
+            Logger.trace(f"Context for session {session_id} is active, skipping deletion.")
+            return
+        if session_id in cls.context_marks_hold:
+            Logger.trace(f"Context for session {session_id} is held, skipping deletion.")
+            return
+        if session_id in cls.context:
+            del cls.context[session_id]
+            Logger.trace(f"Context for session {session_id} deleted.")
 
     @classmethod
     def prepare_start(cls) -> None:
@@ -468,8 +544,11 @@ class QQBotContextManager(ContextManager):
         cls.message_send_queues.clear()
 
     @classmethod
-    async def check_native_permission(cls, session_info: SessionInfo) -> bool:
-        ctx: BaseMessage | None = cls.context.get(session_info.session_id)
+    async def check_native_permission(cls, session_info: SessionInfo, user_id: str | None = None) -> bool:
+        if user_id is not None:
+            # 平台只在消息事件中给出成员身份，其他成员的管理身份只能取消息处理时写入的缓存。
+            return get_cached_permission(f"{session_info.target_id}|{user_id}")
+        ctx: BaseMessage | Interaction | None = cls.context.get(session_info.session_id)
 
         if ctx:
             if isinstance(ctx, Message):
@@ -582,6 +661,8 @@ class QQBotContextManager(ContextManager):
         ctx: BaseMessage | Interaction | None = cls.context.get(session_info.session_id)
         client = _get_client()
         target = _reply_target(session_info, ctx)
+        if session_info.support_card and target.scope not in ("group", "c2c"):
+            session_info = evolve(session_info, support_card=False)
         send_aborted = False
 
         async def send(**kwargs):
@@ -612,6 +693,43 @@ class QQBotContextManager(ContextManager):
 
         async def empty_send() -> list[str]:
             return []
+
+        async def prepare_card(element: CardElement) -> dict:
+            card = element.to_card()
+            if not element.pic_url or element.pic_url.startswith("qqbot-media://"):
+                return card
+            card["content"].pop("pic_url", None)
+            image_path = await _resolve_qqbot_image(Image(element.pic_url))
+            if image_path is not None:
+                try:
+                    image_url = await _upload_material_image(client, target, local_path=image_path)
+                    if image_url:
+                        card["content"]["pic_url"] = image_url
+                except Exception:
+                    Logger.exception(
+                        f"Failed to upload a QQBot card image for {session_info.session_id}; "
+                        "the remaining card will still be sent: "
+                    )
+            return card
+
+        async def send_cards(cards: list[dict], msg_ids: list[str]) -> None:
+            for card in cards:
+                try:
+                    result = await send(msg_type=MessageType.CARD, card=card)
+                    result_ids = _message_ids(result)
+                    msg_ids.extend(result_ids)
+                    if result_ids and not _typing_prompt:
+                        cls._on_message_sent(session_info)
+                    if result_ids:
+                        Logger.info(f"[Bot] -> [{session_info.target_id}]: Card")
+                except Exception:
+                    if not msg_ids:
+                        raise
+                    Logger.exception(
+                        f"QQBot card message to {session_info.target_id} was only partially sent; "
+                        f"returning the recorded message IDs {msg_ids}: "
+                    )
+                    break
 
         async def prepare_separate_media(elements: list[AudioElement | VideoElement]):
             media = []
@@ -655,26 +773,36 @@ class QQBotContextManager(ContextManager):
             plains: list[PlainElement] = []
             images: list[tuple[ImageElement, str]] = []
             media: list[AudioElement | VideoElement] = []
+            cards: list[dict] = []
+            bot_ids = _bot_ids(session_info)
 
             for x in message.as_sendable(session_info, enable_markdown=False):
                 if isinstance(x, PlainElement):
                     if x.allow_parse:
-                        x.text = render_at_code(x.text, client_name, lambda at: f"<@{at.id}>")
+                        x.text = render_at_code(
+                            x.text,
+                            client_name,
+                            lambda at: "" if str(at.id) in bot_ids else f"<@{at.id}>",
+                        )
                     plains.append(x)
                 elif isinstance(x, ImageElement):
                     # 图片不可读（本地文件缺失或下载失败）时跳过该元素
-                    image_path = await resolve_media_path(x)
+                    image_path = await _resolve_qqbot_image(x)
                     if image_path is not None:
                         images.append((x, image_path))
                 elif isinstance(x, (AudioElement, VideoElement)):
                     media.append(x)
+                elif isinstance(x, CardElement):
+                    cards.append(await prepare_card(x))
                 elif isinstance(x, MentionElement):
-                    if x.client == client_name and session_info.target_from in (
-                        target_guild_prefix,
-                        target_group_prefix,
+                    if (
+                        x.client == client_name
+                        and session_info.target_from in (target_guild_prefix, target_group_prefix)
+                        and str(x.id) not in bot_ids
                     ):
                         plains.append(PlainElement(text=f"<@{x.id}>"))
-            if not plains and not images and not media:
+            plains = [x for x in plains if x.text]
+            if not plains and not images and not media and not cards:
                 return _PreparedMessage(target, empty_send, has_payload=False)
 
             msg = "\n".join(x.text for x in plains).strip()
@@ -687,7 +815,9 @@ class QQBotContextManager(ContextManager):
                     message_reference = Reference(message_id=ctx.id, ignore_get_message_error=False)
 
             if quote and images and isinstance(ctx, Message):
-                msg = f"<@{ctx.author.id}> \n{msg}"
+                author_id = str(ctx.author.id)
+                if author_id not in bot_ids:
+                    msg = f"<@{author_id}> \n{msg}"
 
             prepared_images: list[tuple[ImageElement, str | Mapping]] = []
             for image, image_path in images:
@@ -702,7 +832,9 @@ class QQBotContextManager(ContextManager):
             async def send_plain_message() -> list[str]:
                 msg_ids = []
                 if not plains and not images:
-                    return await send_separate_media(prepared_media)
+                    await send_cards(cards, msg_ids)
+                    msg_ids.extend(await send_separate_media(prepared_media))
+                    return msg_ids
 
                 async def record(result, image: ImageElement | None = None):
                     result_ids = _message_ids(result)
@@ -752,18 +884,28 @@ class QQBotContextManager(ContextManager):
                         f"QQBot message to {session_info.target_id} was only partially sent; "
                         f"returning the recorded message IDs {msg_ids}: "
                     )
+                await send_cards(cards, msg_ids)
                 msg_ids.extend(await send_separate_media(prepared_media))
                 return msg_ids
 
-            return _PreparedMessage(target, send_plain_message, has_payload=bool(plains or images or media))
+            return _PreparedMessage(target, send_plain_message, has_payload=bool(plains or images or media or cards))
 
         async def prepare_markdown_message() -> _PreparedMessage:
             texts = []
             media: list[AudioElement | VideoElement] = []
-
-            if quote and ctx and session_info.target_from in (target_guild_prefix, target_group_prefix):
-                texts.append(f'<qqbot-at-user id="{session_info.get_common_sender_id()}" />')
+            cards: list[dict] = []
+            bot_ids = _bot_ids(session_info)
             converted_message = message.as_sendable(session_info)
+
+            if (
+                quote
+                and ctx
+                and session_info.target_from in (target_guild_prefix, target_group_prefix)
+                and any(not isinstance(element, CardElement) for element in converted_message)
+            ):
+                sender_id = str(session_info.get_common_sender_id())
+                if sender_id not in bot_ids:
+                    texts.append(f'<qqbot-at-user id="{sender_id}" />')
             possibly_choices = [row for x in converted_message if isinstance(x, ButtonFrameElement) for row in x.rows]
             keyboard = _build_qqbot_keyboard(possibly_choices, session_info, target)
 
@@ -795,7 +937,11 @@ class QQBotContextManager(ContextManager):
             for x in converted_message:
                 if isinstance(x, PlainElement):
                     if x.allow_parse:
-                        x.text = render_at_code(x.text, client_name, lambda at: f"<@{at.id}>")
+                        x.text = render_at_code(
+                            x.text,
+                            client_name,
+                            lambda at: "" if str(at.id) in bot_ids else f"<@{at.id}>",
+                        )
                     if inline_pending and texts:
                         texts[-1] += x.text
                     else:
@@ -803,11 +949,11 @@ class QQBotContextManager(ContextManager):
                     inline_pending = False
                 elif isinstance(x, ImageElement):
                     # 图片不可读（本地文件缺失或下载失败）时跳过该元素
-                    image_path = await resolve_media_path(x)
+                    image_path = await _resolve_qqbot_image(x)
                     if image_path is not None:
                         try:
                             try:
-                                markdown_url = await _upload_markdown_image(client, target, local_path=image_path)
+                                markdown_url = await _upload_material_image(client, target, local_path=image_path)
                             except Exception:
                                 markdown_url = None
                                 Logger.exception(
@@ -827,7 +973,7 @@ class QQBotContextManager(ContextManager):
                                             f"{session_info.session_id}; "
                                         )
                             if markdown_url:
-                                w, h = await x.get_wh()
+                                w, h = await ImageElement.assign(image_path).get_wh()
                                 markdown_images.append((x, markdown_url, w, h))
                                 texts.append("")
                                 markdown_image_positions.append(len(texts) - 1)
@@ -840,10 +986,14 @@ class QQBotContextManager(ContextManager):
                 elif isinstance(x, (AudioElement, VideoElement)):
                     media.append(x)
                     inline_pending = False
+                elif isinstance(x, CardElement):
+                    cards.append(await prepare_card(x))
+                    inline_pending = False
                 elif isinstance(x, MentionElement):
-                    if x.client == client_name and session_info.target_from in (
-                        target_guild_prefix,
-                        target_group_prefix,
+                    if (
+                        x.client == client_name
+                        and session_info.target_from in (target_guild_prefix, target_group_prefix)
+                        and str(x.id) not in bot_ids
                     ):
                         texts.append(f'<qqbot-at-user id="{x.id}" />')
                     inline_pending = False
@@ -881,7 +1031,7 @@ class QQBotContextManager(ContextManager):
             if keyboard and not texts:
                 texts.append("\u200b")
             prepared_media = await prepare_separate_media(media)
-            if not texts and not prepared_media:
+            if not any(text.strip() for text in texts) and not prepared_media and not cards:
                 return _PreparedMessage(target, empty_send, has_payload=False)
 
             msg = "\n".join(texts)
@@ -900,16 +1050,24 @@ class QQBotContextManager(ContextManager):
                         cls._on_message_sent(session_info)
                     if result_ids:
                         Logger.info(f"[Bot] -> [{session_info.target_id}]: {msg}")
+                await send_cards(cards, msg_ids)
                 msg_ids.extend(await send_separate_media(prepared_media))
                 return msg_ids
 
-            return _PreparedMessage(target, send_markdown_message, has_payload=bool(texts or prepared_media))
+            return _PreparedMessage(target, send_markdown_message, has_payload=bool(texts or prepared_media or cards))
 
         # 会话的 support_markdown 由 resolve_features() 按用户偏好置定，用户关闭 markdown 后
         # 走纯文本路径；全局配置关闭时同样如此。
-        if _force_plain or not qq_use_markdown or not session_info.support_markdown:
-            return await prepare_plain_message()
-        return await prepare_markdown_message()
+        try:
+            if _force_plain or not qq_use_markdown or not session_info.support_markdown:
+                return await prepare_plain_message()
+            return await prepare_markdown_message()
+        except ApiError as error:
+            if not _is_delivery_refused(error):
+                raise
+            # 预上传素材同样会返回拒绝投递的错误码，与发送阶段一致静默放弃整条消息。
+            Logger.warning(f"QQBot refused to deliver to {target.scope}|{target.target_id}: {error}")
+            return _PreparedMessage(target, empty_send, has_payload=False)
 
     @classmethod
     async def _process_message_send_queue(cls, queue_key: str, queue: _MessageSendQueue) -> None:
@@ -1105,7 +1263,8 @@ class QQBotContextManager(ContextManager):
             raise TypeError("Message ID must be a list or str")
 
         if session_info.session_id not in cls.context:
-            raise ValueError("Session not found in context")
+            Logger.warning(f"Session {session_info.session_id} not found in context, skipped adding reaction.")
+            return
 
         if session_info.target_from == target_guild_prefix:
             emoji_type = 1 if int(qq_typing_emoji) < 9000 else 2
@@ -1139,7 +1298,8 @@ class QQBotContextManager(ContextManager):
             raise TypeError("Message ID must be a list or str")
 
         if session_info.session_id not in cls.context:
-            raise ValueError("Session not found in context")
+            Logger.warning(f"Session {session_info.session_id} not found in context, skipped removing reaction.")
+            return
 
         if session_info.target_from == target_guild_prefix:
             emoji_type = 1 if int(qq_typing_emoji) < 9000 else 2
@@ -1226,7 +1386,8 @@ class QQBotContextManager(ContextManager):
         state_waiter = None
         try:
             elements = [I18NContext("message.typing")]
-            if CoreConfig.use_emote:
+            target_data = (session_info.target_union_info.target_data or {}) if session_info.target_union_info else {}
+            if CoreConfig.use_emote and target_data.get("use_emote", True):
                 if TYPING_EMOTES:
                     elements.append(Image(Random.choice(TYPING_EMOTES)))
                 else:
@@ -1307,11 +1468,12 @@ class QQBotContextManager(ContextManager):
             Logger.debug(f"Typing state expired in session: {session_info.session_id}")
         finally:
             # 结束信号若始终未至，状态不应长期滞留；仅回收本轮，避免误删后来者
-            if cls.typing_states.get(session_info.session_id) is state:
-                del cls.typing_states[session_info.session_id]
+            session_id = session_info.session_id
+            if cls.typing_states.get(session_id) is state:
+                del cls.typing_states[session_id]
             current_task = asyncio.current_task()
-            if cls.typing_tasks.get(session_info.session_id) is current_task:
-                cls.typing_tasks.pop(session_info.session_id, None)
+            if cls.typing_tasks.get(session_id) is current_task:
+                cls.typing_tasks.pop(session_id, None)
 
     @classmethod
     async def start_typing(cls, session_info: SessionInfo) -> None:
@@ -1351,19 +1513,24 @@ class QQBotContextManager(ContextManager):
 
     @classmethod
     async def error_signal(cls, session_info: SessionInfo) -> None:
+        # 错误信号异步投递，到达时上下文可能已回收，属正常时序，不能中断 RPC。
         if session_info.session_id not in cls.context:
-            raise ValueError("Session not found in context")
+            Logger.warning(f"Session {session_info.session_id} not found in context, skipped error signal.")
+            return
 
         if session_info.target_from == target_guild_prefix:
             emoji_type = 1 if int(qq_limited_emoji) < 9000 else 2
             client = _get_client()
 
-            await client.api.put_reaction(
-                channel_id=session_info.get_common_target_id(),
-                message_id=session_info.message_id,
-                emoji_type=emoji_type,
-                emoji_id=qq_limited_emoji,
-            )
+            try:
+                await client.api.put_reaction(
+                    channel_id=session_info.get_common_target_id(),
+                    message_id=session_info.message_id,
+                    emoji_type=emoji_type,
+                    emoji_id=qq_limited_emoji,
+                )
+            except Exception:
+                Logger.exception(f"Failed to send error signal in session {session_info.session_id}: ")
 
     @classmethod
     async def restrict_member(
@@ -1376,13 +1543,14 @@ class QQBotContextManager(ContextManager):
 
         if session_info.target_from == target_group_prefix:
             client = _get_client()
-            duration = datetime.now(timezone.utc) + timedelta(seconds=duration if duration else 60)
+            sender_from = session_info.sender_from or ""
+            expire_at = datetime.now(timezone.utc) + timedelta(seconds=duration if duration else 60)
 
             rdata = [
                 SetMemberMuteState(
                     op="add",
-                    member_openid=u.removeprefix(session_info.sender_from + "|"),
-                    mute_expire_at=duration.isoformat(),
+                    member_openid=u.removeprefix(sender_from + "|"),
+                    mute_expire_at=expire_at.isoformat(),
                 )
                 for u in user_id
             ]
@@ -1402,11 +1570,30 @@ class QQBotContextManager(ContextManager):
                 session_info.get_common_target_id(),
                 [
                     SetMemberMuteState(
-                        op="del", member_openid=u.removeprefix(session_info.sender_from + "|"), mute_expire_at=""
+                        op="del",
+                        member_openid=u.removeprefix((session_info.sender_from or "") + "|"),
+                        mute_expire_at="",
                     )
                     for u in user_id
                 ],
             )
+
+    @classmethod
+    async def kick_member(cls, session_info: SessionInfo, user_id: str | list[str], reason: str | None = None) -> None:
+        if isinstance(user_id, str):
+            user_id = [user_id]
+        if not isinstance(user_id, list):
+            raise TypeError("User ID must be a list or str")
+
+        if session_info.target_from == target_group_prefix:
+            client = _get_client()
+            member_openids = [str(u).removeprefix((session_info.sender_from or "") + "|") for u in user_id]
+            for start in range(0, len(member_openids), GROUP_MEMBER_REMOVE_LIMIT):
+                await client.api.batch_remove_group_members(
+                    session_info.get_common_target_id(),
+                    member_openids[start : start + GROUP_MEMBER_REMOVE_LIMIT],
+                )
+            Logger.info(f"Kicked members {user_id} in group {session_info.target_id}")
 
     @classmethod
     async def grant_permission_group(

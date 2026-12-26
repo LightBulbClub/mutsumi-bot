@@ -1,5 +1,7 @@
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import Any, TypeGuard, cast
 from html import escape
 
 from jinja2 import FileSystemLoader, Environment
@@ -7,22 +9,20 @@ from jinja2 import FileSystemLoader, Environment
 from core.builtins.bot import Bot
 from core.builtins.message.chain import MessageChain
 from core.builtins.message.elements import ButtonRows, ImageElement
-from core.builtins.message.internal import ActionText, ButtonFrame, I18NContext, Markdown, Plain, Url, Button
+from core.builtins.message.internal import ActionText, ButtonFrame, I18NContext, Markdown, Plain, Url
 from core.builtins.parser.command import CommandParser
 from core.builtins.utils import command_prefix
 from core.component import module
-from core.config.base import CoreConfig
+from core.config.core import CoreConfig
 from core.constants.path import templates_path
 from core.loader import ModulesManager
 from core.logger import Logger
 from core.utils.button import arrange_buttons
 from core.utils.cache import random_cache_path
-from core.utils.func import is_int
 from core.utils.image import cb64imglst
 from core.utils.table import escape_table_cell, format_table_code, resolve_table_columns
 from core.utils.web_render import ElementScreenshotOptions, web_render
-
-from modules.core.common_tools.version_utils import get_version_display
+from modules.core.common_tools.version import get_version_display
 
 env = Environment(loader=FileSystemLoader(templates_path), autoescape=True, enable_async=True)
 help_url = CoreConfig.help_url
@@ -33,12 +33,6 @@ regex_disable_prefixes = CoreConfig.regex_disable_prefix
 
 hlp = module("help", base=True, doc=True)
 
-QQBOT_PERMISSIONS_URL_TEMPLATE = (
-    "https://club.vip.qq.com/transfer?open_kuikly_info=%7B%22page_name%22%3A%20%22"
-    "ai_group_service_agreement_pop_page%22%2C%22groupCode%22%3A{qq_group_id}%2C%22"
-    "botUin%22%3A{bot_qq}%2C%22botUid%22%3A%22{bot_uid}%22%2C%22screen%22%3A1%7D"
-)
-
 
 @dataclass(frozen=True)
 class ModuleListEntry:
@@ -48,7 +42,7 @@ class ModuleListEntry:
     unsupported: bool = False
 
 
-def is_module_entry(item) -> bool:
+def is_module_entry(item: object) -> TypeGuard[ModuleListEntry]:
     return all(hasattr(item, field) for field in ("name", "enabled", "subscription", "unsupported"))
 
 
@@ -70,7 +64,7 @@ def get_module_toggle(entry: ModuleListEntry, prefix: str) -> tuple[str, str]:
     return emoji, f"{prefix}{action} {entry.name}"
 
 
-def format_module_entries(entries: list[str | ModuleListEntry]) -> str:
+def format_module_entries(entries: Sequence[str | ModuleListEntry]) -> str:
     rendered = []
     for item in entries:
         if is_module_entry(item):
@@ -78,11 +72,11 @@ def format_module_entries(entries: list[str | ModuleListEntry]) -> str:
             name = f"~~{item.name}~~" if item.unsupported else item.name
             rendered.append(f"{emoji} {name}")
         else:
-            rendered.append(item)
+            rendered.append(str(item))
     return " | ".join(rendered)
 
 
-def has_unsupported_entries(groups: list[tuple[str, list[str | ModuleListEntry]]]) -> bool:
+def has_unsupported_entries(groups: Sequence[tuple[str, Sequence[str | ModuleListEntry]]]) -> bool:
     return any(is_module_entry(item) and item.unsupported for _, entries in groups for item in entries)
 
 
@@ -139,7 +133,9 @@ def should_use_markdown_table(msg: Bot.MessageSession, force_image: bool = False
     return not force_image and not force_legacy and msg.session_info.support_markdown_extension
 
 
-def build_clickable_modules(msg: Bot.MessageSession, groups: list[tuple[str, list[str | ModuleListEntry]]]) -> list:
+def build_clickable_modules(
+    msg: Bot.MessageSession, groups: Sequence[tuple[str, Sequence[str | ModuleListEntry]]]
+) -> list:
     """把若干组模块名构造成可点击的消息链片段。
 
     :param msg: 消息会话。
@@ -164,7 +160,7 @@ def build_clickable_modules(msg: Bot.MessageSession, groups: list[tuple[str, lis
                 if item.unsupported:
                     parts.append(Plain("~~", disable_joke=True))
             else:
-                parts.append(ActionText(f"{prefix}help {item}", show=item))
+                parts.append(ActionText(f"{prefix}help {item}", show=str(item)))
     return parts
 
 
@@ -178,7 +174,7 @@ def end_inline_run(chain: MessageChain) -> None:
 
 def build_module_table(
     msg: Bot.MessageSession,
-    groups: list[tuple[str, list[str | ModuleListEntry]]],
+    groups: Sequence[tuple[str, Sequence[str | ModuleListEntry]]],
     include_help_header: bool = False,
     permission: str = "user",
 ) -> list:
@@ -192,8 +188,8 @@ def build_module_table(
     """
     locale = msg.session_info.locale
     prefix = msg.session_info.prefixes[0]
-    groups = [(title_key, locale.t(title_key), names) for title_key, names in groups if names]
-    if not groups:
+    translated_groups = [(title_key, locale.t(title_key), names) for title_key, names in groups if names]
+    if not translated_groups:
         return []
 
     legend_keys = {
@@ -208,10 +204,12 @@ def build_module_table(
     }
     legends = {
         title_key: [locale.t(key) for key in legend_keys[title_key]]
-        for title_key, _, names in groups
+        for title_key, _, names in translated_groups
         if title_key in legend_keys and any(is_module_entry(item) for item in names)
     }
-    columns = resolve_table_columns([len(names) for _, _, names in groups], separators=len(groups) - 1)
+    columns = resolve_table_columns(
+        [len(names) for _, _, names in translated_groups], separators=len(translated_groups) - 1
+    )
     if legends:
         columns = max(columns, 3)
     if include_help_header:
@@ -252,12 +250,12 @@ def build_module_table(
         pending = (
             f" | {escape_table_cell(permission_text)} |{header_blanks}\n"
             f"|{'---|' * columns}\n"
-            f"{group_header(groups[0][0], groups[0][1])}"
+            f"{group_header(translated_groups[0][0], translated_groups[0][1])}"
         )
     else:
-        pending = f"{group_header(groups[0][0], groups[0][1])}|{'---|' * columns}\n"
+        pending = f"{group_header(translated_groups[0][0], translated_groups[0][1])}|{'---|' * columns}\n"
 
-    for index, (title_key, title, names) in enumerate(groups):
+    for index, (title_key, title, names) in enumerate(translated_groups):
         if index:
             pending += group_header(title_key, title)
         for offset, item in enumerate(names):
@@ -271,7 +269,7 @@ def build_module_table(
                 parts.append(ActionText(f"{prefix}help {item.name}", show=item.name))
                 cell_end = "~~" if item.unsupported else ""
             else:
-                parts.append(ActionText(f"{prefix}help {item}", show=item))
+                parts.append(ActionText(f"{prefix}help {item}", show=str(item)))
                 cell_end = ""
             if offset + 1 == len(names):
                 padding = (columns - (offset + 1) % columns) % columns
@@ -294,9 +292,9 @@ def strip_command_arguments(command: str) -> str:
     kept = []
     depth = 0
     for char in command:
-        if char in "<[":
+        if char in "<[(":
             depth += 1
-        elif char in ">]":
+        elif char in ">])":
             depth = max(0, depth - 1)
         elif depth == 0:
             kept.append(char)
@@ -421,48 +419,10 @@ def append_qqbot_permissions_prompt(msg: Bot.MessageSession, help_msg: MessageCh
         return
     help_msg.append(
         I18NContext(
-            "core.message.help.permissions.prompt",
+            "core.message.about.permissions.prompt",
             cmd=ActionText(
-                f"{msg.session_info.prefixes[0]}help permissions",
-                show=I18NContext("core.message.help.permissions.action"),
-            ),
-        )
-    )
-
-
-def build_qqbot_permissions_url(msg: Bot.MessageSession, qq_group_id: str) -> str:
-    tmp = msg.session_info.tmp or {}
-    return QQBOT_PERMISSIONS_URL_TEMPLATE.format(
-        qq_group_id=qq_group_id,
-        bot_qq=tmp.get("qq_bot_qqnum", ""),
-        bot_uid=tmp.get("qq_bot_uid", ""),
-    )
-
-
-@hlp.command(
-    "permissions [<qq_group_id>] {{I18N:core.help.help.permissions}}",
-    available_for="QQBot",
-    priority=2,
-)
-async def qqbot_permissions(msg: Bot.MessageSession, qq_group_id: str | None = None):
-    if qq_group_id:
-        if not is_int(qq_group_id):
-            await msg.finish(I18NContext("core.message.help.permissions.invalid"))
-        url = build_qqbot_permissions_url(msg, qq_group_id)
-        await msg.finish(
-            [
-                I18NContext(
-                    "core.message.help.permissions.quick_config",
-                ),
-                Button(msg.session_info.locale.t("core.message.help.permissions.quick_config.button"), url),
-            ]
-        )
-    await msg.finish(
-        I18NContext(
-            "core.message.help.permissions",
-            cmd=ActionText(
-                f"{msg.session_info.prefixes[0]}help permissions ",
-                show_on_fallback=False,
+                f"{msg.session_info.prefixes[0]}about permissions",
+                show=I18NContext("core.message.about.permissions.action"),
             ),
         )
     )
@@ -497,6 +457,9 @@ async def _(msg: Bot.MessageSession, module: str, img: bool = False, legacy: boo
 
             if not module_._db_load:
                 await msg.finish(I18NContext("parser.module.unloaded", module=help_name))
+            # 会话缺少推送能力时订阅扩展模块无法启用，展示其帮助会误导用户
+            if module_.unsupported_reason(msg.session_info) == "rss":
+                await msg.finish(I18NContext("core.message.help.not_found"))
             # 仅在模块确实含有管理员条目时才查询平台权限，普通模块的帮助不额外付出一次接口调用
             is_admin = is_superuser or (module_has_admin_entries(module_) and await check_context_admin(msg))
             if (
@@ -553,11 +516,9 @@ async def _(msg: Bot.MessageSession, module: str, img: bool = False, legacy: boo
                             rdesc = regex.desc
                             if rdesc:
                                 rdesc = msg.session_info.locale.t_str(rdesc)
-                                mdocs.append(
-                                    f"{pattern}{str(I18NContext('core.message.help.regex.detail', msg=rdesc))}"
-                                )
+                                mdocs.append(f"{pattern} - {rdesc}")
                             else:
-                                mdocs.append(f"{pattern}{str(I18NContext('core.message.help.regex.no_information'))}")
+                                mdocs.append(pattern)
                             regex_rows.append((raw_pattern, rdesc or ""))
                     if regex_disable_prefixes:
                         mdocs.append(I18NContext("core.help.regex.disable_tip", prefixes=regex_disable_prefixes[0]))
@@ -594,7 +555,7 @@ async def _(msg: Bot.MessageSession, module: str, img: bool = False, legacy: boo
             if should_use_markdown_table(msg, force_image, force_legacy):
                 table = build_command_table(msg, help_.return_json_help_doc(), regex_rows)
                 if table:
-                    detail = [
+                    detail: list[Any] = [
                         Plain(
                             get_module_type_display(module_, msg.session_info.locale) + "\n",
                             disable_joke=True,
@@ -634,6 +595,7 @@ async def _(msg: Bot.MessageSession, module: str, img: bool = False, legacy: boo
                             repattern=re.Pattern,
                             regex_disable_prefixes=regex_disable_prefixes,
                             use_font_mirror=use_font_mirror,
+                            dark_mode=msg.session_info.dark_mode,
                         )
 
                         # fname = f"{random_cache_path()}.html"
@@ -641,7 +603,9 @@ async def _(msg: Bot.MessageSession, module: str, img: bool = False, legacy: boo
                         #     fi.write(html_content)
 
                         images = await web_render.element_screenshot(
-                            ElementScreenshotOptions(content=html_content, element=[".botbox"])
+                            ElementScreenshotOptions(
+                                content=html_content, element=[".botbox"], dark_mode=msg.session_info.dark_mode
+                            )
                         )
 
                         cb: list[ImageElement] = cb64imglst(images, bot_img=True)
@@ -660,7 +624,7 @@ async def _(msg: Bot.MessageSession, module: str, img: bool = False, legacy: boo
 
             doc_msg = mdocs + [devs_msg, wiki_msg]
             if doc_msg:
-                await msg.finish(doc_msg)
+                await msg.finish(cast(Any, doc_msg))
             else:
                 await msg.finish(I18NContext("core.help.info.none"))
         else:
@@ -986,7 +950,7 @@ async def help_generator(
             dev_module_list.append(key)
 
     if not show_disabled_modules:
-        module_ = {k: v for k, v in module_.items() if k in target_enabled_list or k in dev_module_list}
+        module_ = {k: v for k, v in module_.items() if k in (target_enabled_list or []) or k in dev_module_list}
 
     if show_base_modules:
         module_list = {**essential, **module_}
@@ -1026,12 +990,15 @@ async def help_generator(
         show_disabled_modules=show_disabled_modules,
         target_enabled_list=target_enabled_list,
         use_font_mirror=use_font_mirror,
+        dark_mode=msg.session_info.dark_mode,
     )
     fname = f"{random_cache_path()}.html"
     with open(fname, "w", encoding="utf-8") as fi:
         fi.write(html_content)
 
-    images = await web_render.element_screenshot(ElementScreenshotOptions(content=html_content, element=[".botbox"]))
+    images = await web_render.element_screenshot(
+        ElementScreenshotOptions(content=html_content, element=[".botbox"], dark_mode=msg.session_info.dark_mode)
+    )
     if images:
         return cb64imglst(images, bot_img=True)
     return None

@@ -1,6 +1,6 @@
 """通用核心配置模板。"""
 
-from core.config.decorator import on_config
+from core.builtins.config.decorator import on_config
 from core.constants.default import (
     base_superuser_default,
     bug_report_url_default,
@@ -76,9 +76,10 @@ class CoreConfig:
     petal_lost_limit: int = 0
     petal_sign_min: int = 2
     petal_sign_max: int = 12
+    petal_sign_distribution: str = "uniform"
     petal_sign_rate: float = 0.5
     petal_reset_crontab: str = "0 0 1 * *"
-    petal_rebate_rate: float = 0.2
+    petal_keep_rate: float = 0.1
 
     # 玩笑
     enable_joke: bool = True

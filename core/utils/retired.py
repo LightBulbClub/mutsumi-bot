@@ -1,9 +1,10 @@
 import asyncio
 from datetime import datetime, UTC
 from pathlib import Path
+from typing import cast
 
 from core.builtins.message.internal import ActionText, I18NContext, Plain
-from core.config.base import CoreConfig
+from core.config.core import CoreConfig
 from core.constants.path import retired_path
 from core.database.models import StoredData, TargetUnionBind
 from core.exports import exports
@@ -231,7 +232,7 @@ async def mark_notified(target_id: str) -> None:
             if previous is _MISSING_NOTIFIED:
                 notified.pop(target_id, None)
             else:
-                notified[target_id] = previous
+                notified[target_id] = cast(str, previous)
             raise
 
 

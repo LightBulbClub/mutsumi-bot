@@ -1,5 +1,6 @@
 import re
 from collections import deque
+from typing import Annotated
 
 import orjson
 
@@ -94,7 +95,7 @@ async def _(msg: Bot.MessageSession, apilink: str):
     "enable <apilink> <logtype> {{I18N:wikilog.help.enable.logtype}}",
     "disable <apilink> <logtype> {{I18N:wikilog.help.disable.logtype}}",
 )
-async def _(msg: Bot.MessageSession, apilink, logtype: str):
+async def _(msg: Bot.MessageSession, apilink, logtype: str | None):
     logtype = type_map.get(logtype)
     if logtype:
         wiki_info = WikiLib(apilink)
@@ -200,8 +201,8 @@ async def _(msg: Bot.MessageSession, apilink, logtype):
 async def _(
     msg: Bot.MessageSession,
     apilink: str,
-    logtype: str,
-    filters: Param("...", list) = None,
+    logtype: str | None,
+    filters: Annotated[list[str] | None, Param("...")] = None,
 ):
     if "reset" in msg.parsed_msg:
         filters = ["*"]
@@ -278,7 +279,7 @@ async def _(msg: Bot.MessageSession, apilink: str):
 
 @wikilog.command("rcshow set <apilink> ... {{I18N:wikilog.help.rcshow.set}}")
 @wikilog.command("rcshow reset <apilink> {{I18N:wikilog.help.rcshow.reset}}")
-async def _(msg: Bot.MessageSession, apilink: str, rcshow_args: Param("...", list) = None):
+async def _(msg: Bot.MessageSession, apilink: str, rcshow_args: Annotated[list[str] | None, Param("...")] = None):
     rcshows_ = [] if "reset" in msg.parsed_msg else rcshow_args
     if rcshows_ is not None:
         records = await WikiLogTargetSetInfo.get_by_target_id(msg)
@@ -375,7 +376,7 @@ async def _(msg: Bot.MessageSession):
     "note set <apilink> ... {{I18N:wikilog.help.note.set}}",
     "note remove <apilink> {{I18N:wikilog.help.note.remove}}",
 )
-async def _(msg: Bot.MessageSession, apilink: str, note_words: Param("...", list) = None):
+async def _(msg: Bot.MessageSession, apilink: str, note_words: Annotated[list[str] | None, Param("...")] = None):
     records = await WikiLogTargetSetInfo.get_by_target_id(msg)
     infos = records.infos
     wiki_info = WikiLib(apilink)
@@ -397,7 +398,8 @@ async def _(msg: Bot.MessageSession, apilink: str, note_words: Param("...", list
         await msg.finish(I18NContext("wikilog.message.config.wiki.failed", message=status.message))
 
 
-@wikilog.hook("keepalive")
+# 保活需逐个查询订阅的 wiki，耗时远超 hook 默认执行预算；单个 wiki 的失败在循环内就地转为会话消息。
+@wikilog.hook("keepalive", timeout=0)
 async def _(ctx: Bot.ModuleHookContext):
     data_ = await WikiLogTargetSetInfo.return_all_data()
     for union_id in data_:
@@ -415,7 +417,10 @@ async def _(ctx: Bot.ModuleHookContext):
             except Exception as e:
                 Logger.error(f"Keep alive failed: {e}")
                 message = I18NContext("wikilog.message.keepalive.failed", link=wiki)
-            await Bot.send_direct_message_to_union_target(union_id, message)
+            try:
+                await Bot.send_direct_message_to_union_target(union_id, message)
+            except Exception as e:
+                Logger.error(f"Failed to send keep alive result to {union_id}: {e}")
 
 
 fetch_cache = wikilog.cache("fetch_cache", version=1)
@@ -553,4 +558,8 @@ async def _():
             return None
 
         # 拉取按 union 去重，推送再按消息通道去重，同一个现实场景只收一份
-        await Bot.send_direct_message_to_union_target(id_, _send_logs)
+        try:
+            await Bot.send_direct_message_to_union_target(id_, _send_logs)
+        except Exception as e:
+            # 单个场景组发送失败（如平台超时）不应中断其余场景组的推送
+            Logger.error(f"Failed to push wiki logs to {id_}: {e}")

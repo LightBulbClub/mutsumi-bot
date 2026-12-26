@@ -42,7 +42,7 @@ class ChartInfo:
         self.song_id = song_id
         self.diff = diff
         self.chart_type = chart_type
-        self.rating = compute_rating(ds, achievement)
+        self.rating = compute_rating(ds, achievement) + (1 if combo in {"AP", "AP+"} else 0)
         self.achievement = achievement
         self.dx_score = dx_score
         self.dx_score_max = dx_score_max
@@ -122,8 +122,8 @@ class DrawBest:
         self.dx_best = dx_best
         self.username = self._fullwidth_to_halfwidth(username)
         self.source = source
-        self.sd_rating = sum(compute_rating(c.ds, c.achievement) for c in sd_best)
-        self.dx_rating = sum(compute_rating(c.ds, c.achievement) for c in dx_best)
+        self.sd_rating = sum(c.rating for c in sd_best)
+        self.dx_rating = sum(c.rating for c in dx_best)
         self.player_rating = self.sd_rating + self.dx_rating
 
         self.img = Image.new("RGBA", (860, 1300), color=(211, 211, 211, 255))  # 创建空白图像
@@ -150,13 +150,24 @@ class DrawBest:
         text_width = bbox[2] - bbox[0]
         text_height = bbox[3] - bbox[1]
 
-        rect = [x, y, x + text_width + padding * 2, y + text_height + padding * 2]
+        star_count, star_color = DrawBest._get_rating_star_info(rating)
+
+        star_size = max(1, int((text_height + padding * 2 - 4) * 0.4))
+        star_gap = 8 if star_count else 0
+
+        rect = [
+            x,
+            y,
+            x + text_width + padding * 2,
+            y + text_height + padding * 2,
+        ]
 
         if rating >= 12000:
             gradient_colors = DrawBest._get_rating_color(rating)
             gradient = Image.new("RGB", (rect[2] - rect[0], rect[3] - rect[1]))
             grad_draw = ImageDraw.Draw(gradient)
             width = gradient.width
+
             for i, color in enumerate(gradient_colors[:-1]):
                 next_color = gradient_colors[i + 1]
                 for x_pos in range(
@@ -181,6 +192,7 @@ class DrawBest:
                         / (width / (len(gradient_colors) - 1))
                     )
                     grad_draw.line([(x_pos, 0), (x_pos, gradient.height)], fill=(r, g, b))
+
             mask = Image.new("L", gradient.size, 0)
             mask_draw = ImageDraw.Draw(mask)
             mask_draw.rounded_rectangle([0, 0, gradient.width, gradient.height], radius=10, fill=255)
@@ -191,6 +203,61 @@ class DrawBest:
 
         text_color = (255, 255, 255) if rating >= 1000 else (0, 0, 0)
         draw.text((x + padding, y + padding - 2), text, fill=text_color, font=font)
+
+        if star_count:
+            star_font = ImageFont.truetype(
+                noto_sans_symbol_path,
+                star_size,
+                encoding="utf-8",
+            )
+
+            symbol = "✦"
+            bbox = draw.textbbox((0, 0), symbol, font=star_font)
+            w = bbox[2] - bbox[0]
+            h = bbox[3] - bbox[1]
+
+            step_x = w
+            step_y = h
+
+            layouts = {
+                1: [
+                    (0, 0),
+                ],
+                2: [
+                    (0, -1),
+                    (0, 1),
+                ],
+                3: [
+                    (0, -1),
+                    (-1, 1),
+                    (1, 1),
+                ],
+                4: [
+                    (0, -1),
+                    (1, 0),
+                    (0, 1),
+                    (-1, 0),
+                ],
+            }
+
+            layout = layouts[star_count]
+
+            max_dx = max(abs(sx) for item in layouts.values() for sx, _ in item)
+            slot_width = (max_dx * 2 + 1) * step_x
+
+            center_x = rect[2] + star_gap + slot_width / 2
+            center_y = y + padding + text_height / 2
+
+            for sx, sy in layout:
+                draw.text(
+                    (
+                        center_x + sx * step_x - w / 2 - bbox[0],
+                        center_y + sy * step_y - h / 2 - bbox[1],
+                    ),
+                    symbol,
+                    fill=star_color,
+                    font=star_font,
+                )
 
     @staticmethod
     def _get_rating_color(rating: int):
@@ -219,6 +286,44 @@ class DrawBest:
         else:
             color = (255, 255, 255)  # 白
         return color
+
+    @staticmethod
+    def _get_rating_star_info(rating: int):
+        if rating >= 16750:
+            count = 4
+        elif rating >= 16500:
+            count = 3
+        elif rating >= 16250:
+            count = 2
+        elif rating >= 16000:
+            count = 1
+        elif rating >= 15750:
+            count = 4
+        elif rating >= 15500:
+            count = 3
+        elif rating >= 15250:
+            count = 2
+        elif rating >= 15000:
+            count = 1
+        elif rating >= 14750:
+            count = 2
+        elif rating >= 14500:
+            count = 1
+        elif rating >= 14250:
+            count = 2
+        elif rating >= 14000:
+            count = 1
+        else:
+            count = 0
+
+        colors = [
+            (69, 193, 36),
+            (255, 186, 1),
+            (255, 90, 102),
+            (134, 49, 200),
+        ]
+
+        return count, colors[count - 1] if count else None
 
     @staticmethod
     def _get_goal_color(goal: str):
@@ -294,7 +399,7 @@ class DrawBest:
             font = ImageFont.truetype(noto_sans_demilight_path, 16, encoding="utf-8")
             temp_draw.text((6, 42), f"{chart_info.achievement:.4f}%", "white", font)
             font = ImageFont.truetype(noto_sans_bold_path, 18, encoding="utf-8")
-            if chart_info.rate in ["SSS", "SSS+"]:
+            if chart_info.rate in ("SSS", "SSS+"):
                 x_ = 96
                 for k, char in enumerate(chart_info.rate):
                     temp_draw.text((x_, 42), char, self._get_goal_color(chart_info.rate)[k], font)
@@ -323,9 +428,10 @@ class DrawBest:
                     font,
                 )
             font = ImageFont.truetype(noto_sans_demilight_path, 12, encoding="utf-8")
+            ap_bonus = " (+1)" if chart_info.combo in {"AP", "AP+"} else ""
             temp_draw.text(
                 (7, 80),
-                f"{chart_info.ds} -> {compute_rating(chart_info.ds, chart_info.achievement)}",
+                f"{chart_info.ds} -> {compute_rating(chart_info.ds, chart_info.achievement)}{ap_bonus}",
                 "white",
                 font,
             )
@@ -363,7 +469,7 @@ class DrawBest:
             font = ImageFont.truetype(noto_sans_demilight_path, 16, encoding="utf-8")
             temp_draw.text((6, 42), f"{chart_info.achievement:.4f}%", "white", font)
             font = ImageFont.truetype(noto_sans_bold_path, 18, encoding="utf-8")
-            if chart_info.rate in ["SSS", "SSS+"]:
+            if chart_info.rate in ("SSS", "SSS+"):
                 x_ = 96
                 for k, char in enumerate(chart_info.rate):
                     temp_draw.text((x_, 42), char, self._get_goal_color(chart_info.rate)[k], font)
@@ -392,9 +498,10 @@ class DrawBest:
                     font,
                 )
             font = ImageFont.truetype(noto_sans_demilight_path, 12, encoding="utf-8")
+            ap_bonus = " (+1)" if chart_info.combo in {"AP", "AP+"} else ""
             temp_draw.text(
                 (7, 80),
-                f"{chart_info.ds} -> {compute_rating(chart_info.ds, chart_info.achievement)}",
+                f"{chart_info.ds} -> {compute_rating(chart_info.ds, chart_info.achievement)}{ap_bonus}",
                 "white",
                 font,
             )

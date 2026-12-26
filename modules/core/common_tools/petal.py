@@ -2,22 +2,15 @@ from core.alive import Alive
 from core.builtins.bot import Bot
 from core.builtins.message.internal import ActionText, I18NContext
 from core.component import module
-from core.config.base import CoreConfig
+from core.config.core import CoreConfig
 from core.database.models import SenderUnionInfo
-from core.scheduler import CronTrigger
 from core.utils.petal import sign_get_petal, cost_petal
-from core.utils.petal import settle_petals
 from core.utils.bud import claim_bud, create_bud, find_bud, release_buds
 
 
 petal_ = module(
     "petal", alias={"petals": "petal", "sign": "petal sign"}, base=True, doc=True, load=CoreConfig.enable_petal
 )
-
-
-@petal_.schedule(CronTrigger.from_crontab(CoreConfig.petal_reset_crontab))
-async def _reset_petals():
-    await settle_petals()
 
 
 @petal_.command("{{I18N:core.help.petal}}")
@@ -91,12 +84,12 @@ async def _(msg: Bot.MessageSession):
                 I18NContext("core.message.petal.modify", sender=user, add_petal=petal, petal=sender_union_info.petal)
             )
         else:
-            await msg.session_info.sender_union_info.modify_petal(petal)
+            await msg.session_info.require_sender_union_info().modify_petal(petal)
             await msg.finish(
                 I18NContext(
                     "core.message.petal.modify.self",
                     add_petal=petal,
-                    petal=msg.session_info.sender_union_info.petal,
+                    petal=msg.session_info.require_sender_union_info().petal,
                 )
             )
     elif msg.parsed_msg.get("clear", False):
@@ -111,7 +104,7 @@ async def _(msg: Bot.MessageSession):
             await sender_union_info.clear_petal()
             await msg.finish(I18NContext("core.message.petal.clear", sender=user))
         else:
-            await msg.session_info.sender_union_info.clear_petal()
+            await msg.session_info.require_sender_union_info().clear_petal()
             await msg.finish(I18NContext("core.message.petal.clear.self"))
     else:
         if user:
@@ -139,11 +132,12 @@ async def _(msg: Bot.MessageSession, petal: int, count: int, passcode: str):
     ):
         await msg.finish()
     sender_union_info = msg.session_info.sender_union_info
-    if not sender_union_info or not msg.session_info.sender_union_id:
+    sender_id = msg.session_info.sender_id
+    if not sender_union_info or not msg.session_info.sender_union_id or not sender_id:
         await msg.finish()
     if not await cost_petal(msg, petal):
         await msg.finish()
-    bud = await create_bud(msg.session_info.sender_id, msg.session_info.sender_union_id, petal, count, passcode)
+    bud = await create_bud(sender_id, msg.session_info.sender_union_id, petal, count, passcode)
     if bud is None:
         await sender_union_info.modify_petal(petal)
         await msg.finish(I18NContext("core.message.petal.bud.code.exists"))

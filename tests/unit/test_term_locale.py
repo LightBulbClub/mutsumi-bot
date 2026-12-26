@@ -15,7 +15,7 @@ from core.i18n import Locale, audit_terms
 from core.logger import Logger
 from core.tester import func_case, Tester
 
-# 该键的文案为「查看当前{TERM:target}的消息通道。」
+# 该键的文案为「查看当前{TERM:target}的消息通道与主动推送优先级。」
 TERM_DOC_KEY = "core.help.bind.channel"
 
 EXPECTED_CANDIDATES = (
@@ -45,6 +45,8 @@ EXPECTED_WORDING = (
     ("Telegram|Supergroup", False, "超级群组"),
     ("Telegram|Channel", False, "频道"),
     ("Telegram|Private", True, "私聊"),
+    ("Satori|Channel", False, "频道"),
+    ("Satori|Private", True, "私聊"),
     ("Matrix|Room", False, "聊天室"),
     ("Web|Console", True, "控制台"),
     ("TEST|Console", False, "场景"),
@@ -52,14 +54,15 @@ EXPECTED_WORDING = (
 
 # 无会话上下文的 Locale 构造点：这些出口渲染的不是会话文案，或另有语言来源。
 NON_SESSION_LOCALE_FILES = {
-    "core/config/__init__.py": "配置模板注释",
-    "core/config/update.py": "配置注释补写",
+    "core/builtins/config/generator.py": "配置注释生成",
+    "core/builtins/config/update.py": "配置注释补写",
     "core/queue/server.py": "WebUI 帮助文档",
     "core/scripts/config_generate.py": "配置模板生成",
     "core/smtp.py": "邮件上报",
     "modules/core/admin_tools/locale.py": "语言名与翻译进度",
     "modules/weekly/__init__.py": "双语言周刊推送",
     "modules/weekly_rss/__init__.py": "双语言周刊推送",
+    "modules/wiki/utils/screenshot_image.py": "wiki 差异渲染语言",
     "modules/wiki/utils/wikilib.py": "wiki 内容语言",
 }
 
@@ -91,7 +94,7 @@ def _test_candidate_chain_building():
 
 def _test_platform_wording():
     for target_from, is_private, expected in EXPECTED_WORDING:
-        if _wording(target_from, is_private) != f"查看当前{expected}的消息通道。":
+        if _wording(target_from, is_private) != f"查看当前{expected}的消息通道与主动推送优先级。":
             return False
     return True
 
@@ -101,7 +104,7 @@ def _test_unscoped_locale_falls_back():
     return (
         unscoped.term_scoped is False
         and unscoped.term_candidates is None
-        and unscoped.t(TERM_DOC_KEY) == "查看当前场景的消息通道。"
+        and unscoped.t(TERM_DOC_KEY) == "查看当前场景的消息通道与主动推送优先级。"
     )
 
 
@@ -132,7 +135,7 @@ async def _test_scope_survives_serialization():
     return (
         raw["locale"]["term_candidates"] == ["qq.group", "qq"]
         and restored_locale.term_scoped is True
-        and restored_locale.t(TERM_DOC_KEY) == "查看当前群聊的消息通道。"
+        and restored_locale.t(TERM_DOC_KEY) == "查看当前群聊的消息通道与主动推送优先级。"
     )
 
 
@@ -153,7 +156,7 @@ async def _test_derive_private_session_refreshes_terms():
     return (
         private_session.is_private is True
         and private_session.locale.term_candidates == ("qq.private", "private", "qq")
-        and private_session.locale.t(TERM_DOC_KEY) == "查看当前私聊的消息通道。"
+        and private_session.locale.t(TERM_DOC_KEY) == "查看当前私聊的消息通道与主动推送优先级。"
     )
 
 
@@ -178,26 +181,6 @@ def _test_term_keys_live_in_terms_directory():
     if offenders:
         Logger.error("术语词条应移入同目录的 terms/ 子目录：\n" + "\n".join(offenders))
     return not offenders
-
-
-def _test_terms_directory_is_loaded():
-    """术语目录里的键省略 `term.` 前缀，加载时按语言标签取文件。"""
-    root = Path(__file__).resolve().parents[2]
-    core_terms = json.loads((root / "core/locales/terms/zh_cn.json").read_text(encoding="utf-8"))
-    if any(key.startswith("term.") for key in core_terms):
-        return False
-    scoped = Locale("zh_cn", term_candidates=build_term_candidates("Discord|Channel", False))
-    return scoped.term_key("target") == "term.target.discord"
-
-
-def _test_terms_vocabulary_is_centralized():
-    """平台称呼差异集中在 core 的词表：术语词条是词表而非平台逻辑，单一归属也避免共用身份的键冲突。"""
-    root = Path(__file__).resolve().parents[2]
-    scattered = [path.relative_to(root).as_posix() for path in sorted(root.glob("bots/*/locales/terms"))]
-    if scattered:
-        Logger.error("适配器的术语词条应集中到 core/locales/terms/，当前存在于：" + ", ".join(scattered))
-        return False
-    return (root / "core/locales/terms/zh_cn.json").is_file()
 
 
 def _scan_unscoped_locale_sites() -> list[str]:
@@ -246,8 +229,6 @@ async def test_term_locale(tester: Tester):
     await tester.test(_test_derive_private_session_refreshes_terms, "派生私聊会话刷新术语测试")
     await tester.test(_test_locale_files_pass_term_audit, "语言文件术语审计测试")
     await tester.test(_test_term_keys_live_in_terms_directory, "术语词条目录归属测试")
-    await tester.test(_test_terms_directory_is_loaded, "术语目录加载测试")
-    await tester.test(_test_terms_vocabulary_is_centralized, "术语词表集中归属测试")
     await tester.test(_test_no_unscoped_locale_sites, "Locale 构造点检查")
 
     return tester

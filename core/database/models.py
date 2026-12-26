@@ -6,7 +6,7 @@ from collections import Counter
 from contextlib import asynccontextmanager
 from datetime import datetime, UTC, timedelta
 from decimal import Decimal
-from typing import Any, ClassVar, Literal, Self, overload
+from typing import Any, ClassVar, Literal, Self, cast, overload
 
 from tortoise import fields
 from tortoise.expressions import F
@@ -288,12 +288,13 @@ class UnionBind(DBModel):
     union_id = fields.CharField(max_length=512, db_index=True)
     bound_at = fields.DatetimeField(auto_now_add=True)
 
-    class Meta:
+    class Meta(DBModel.Meta):
         abstract = True
 
     @classmethod
     async def list_ids(cls, union_id: str | list[str] | tuple[str, ...]) -> list[str]:
-        return list(await cls.filter(union_id__in=convert_list(union_id)).values_list(cls.id_field, flat=True))
+        values = await cls.filter(union_id__in=convert_list(union_id)).values_list(cls.id_field, flat=True)
+        return cast(list[str], list(values))
 
 
 class SenderUnionBind(UnionBind):
@@ -307,7 +308,8 @@ class SenderUnionBind(UnionBind):
 
     sender_id = fields.CharField(max_length=512, primary_key=True)
 
-    class Meta:
+    class Meta(UnionBind.Meta):
+        abstract = False
         table = "sender_union_bind"
 
 
@@ -317,14 +319,17 @@ class TargetUnionBind(UnionBind):
 
     :param target_id: 场景 ID。
     :param channel_id: 所属消息通道号，同组内同号的场景被视为同一个现实场景。
+    :param push_priority: 主动推送优先级，数值越大越优先。
     """
 
     id_field = "target_id"
 
     target_id = fields.CharField(max_length=512, primary_key=True)
     channel_id = fields.IntField(default=1)
+    push_priority = fields.IntField(default=0)
 
-    class Meta:
+    class Meta(UnionBind.Meta):
+        abstract = False
         table = "target_union_bind"
 
     @classmethod
@@ -333,7 +338,7 @@ class TargetUnionBind(UnionBind):
 
         :param union_id: 场景 union ID。
         """
-        channels = await cls.filter(union_id=union_id).values_list("channel_id", flat=True)
+        channels = cast(list[int], await cls.filter(union_id=union_id).values_list("channel_id", flat=True))
         return max(channels) + 1 if channels else 1
 
     @classmethod
@@ -345,6 +350,30 @@ class TargetUnionBind(UnionBind):
         """
         binds = await cls.filter(union_id=union_id).values_list("target_id", "channel_id")
         return dict(binds)
+
+    @classmethod
+    async def list_push_order(cls, union_id: str) -> list[tuple[str, int, int]]:
+        """取该 union 下各场景按主动推送顺序排列的绑定行。
+
+        :param union_id: 场景 union ID。
+        :return: ``(场景 ID, 消息通道号, 推送优先级)`` 列表，顺序即推送顺序。
+        """
+        rows = await (
+            cls.filter(union_id=union_id)
+            .order_by("-push_priority", "bound_at", "target_id")
+            .values_list("target_id", "channel_id", "push_priority")
+        )
+        return list(rows)
+
+    @classmethod
+    async def set_push_priority(cls, target_id: str, priority: int) -> bool:
+        """设置单个场景的主动推送优先级。
+
+        :param target_id: 场景 ID。
+        :param priority: 优先级，数值越大越优先。
+        :return: 是否命中了绑定行。
+        """
+        return bool(await cls.filter(target_id=target_id).update(push_priority=priority))
 
 
 def new_union_id(scope: str) -> str:
@@ -366,7 +395,7 @@ class UnionInfo(DBModel):
     # 映射行无需重复保存标记，否则会产生组状态与单个 ID 状态不一致的问题。
     blocked = fields.BooleanField(default=False)
 
-    class Meta:
+    class Meta(DBModel.Meta):
         abstract = True
 
     @overload
@@ -380,7 +409,8 @@ class UnionInfo(DBModel):
     @classmethod
     async def resolve_union(cls, platform_id: str, create: bool = True) -> Self | None:
         bind_model = cls.bind_model
-        bind = await bind_model.get_or_none(**{bind_model.id_field: platform_id})
+        lookup: dict[str, Any] = {bind_model.id_field: platform_id}
+        bind = await bind_model.get_or_none(**lookup)
         if bind:
             union = await cls.get_or_none(union_id=bind.union_id)
             if union:
@@ -393,14 +423,14 @@ class UnionInfo(DBModel):
 
         # 只有缺失或损坏的映射路径才进入 mutation 域；正常消息解析仍是无锁查询。
         async with union_mutation():
-            bind = await bind_model.get_or_none(**{bind_model.id_field: platform_id})
+            bind = await bind_model.get_or_none(**lookup)
             if not bind:
                 # 自愈：允许存在 union_id 与平台 ID 相同、但缺少映射行的历史数据。
                 exist = await cls.get_or_none(union_id=platform_id)
                 union_id = platform_id if exist else new_union_id(cls.union_scope)
                 bind, _ = await bind_model.get_or_create(
                     defaults={"union_id": union_id},
-                    **{bind_model.id_field: platform_id},
+                    **lookup,
                 )
 
             union, _ = await cls.get_or_create(union_id=bind.union_id)
@@ -480,7 +510,8 @@ class SenderUnionInfo(UnionInfo):
     petal = fields.IntField(default=0)
     sender_data = fields.JSONField(default={})
 
-    class Meta:
+    class Meta(UnionInfo.Meta):
+        abstract = False
         table = "sender_union_info"
 
     @overload
@@ -550,20 +581,6 @@ class SenderUnionInfo(UnionInfo):
     async def clear_petal(self) -> bool:
         """清空用户花瓣数量。"""
         return await self.edit_attr("petal", 0)
-
-    async def settle_petal(self, rebate_rate: float) -> bool:
-        """按返点比例结算用户花瓣，并在事务中锁定当前余额。"""
-        async with union_mutation():
-            async with in_transaction("default") as connection:
-                current = await (
-                    SenderUnionInfo.filter(union_id=self.union_id).using_db(connection).select_for_update().first()
-                )
-                if not current:
-                    return False
-                petal = max(0, int(current.petal * rebate_rate))
-                await SenderUnionInfo.filter(union_id=self.union_id).using_db(connection).update(petal=petal)
-                self.petal = petal
-                return True
 
     async def edit_sender_data(self, key: str, value: Any | None = None) -> bool:
         """
@@ -729,7 +746,8 @@ class TargetUnionInfo(UnionInfo):
     banned_users = fields.JSONField(default=[])
     target_data = fields.JSONField(default={})
 
-    class Meta:
+    class Meta(UnionInfo.Meta):
+        abstract = False
         table = "target_union_info"
 
     @overload
@@ -851,10 +869,11 @@ class TargetUnionInfo(UnionInfo):
                         else:
                             assigned_channel = channel_id
                             if assigned_channel is None:
-                                channels = await (
-                                    TargetUnionBind.filter(union_id=bind.union_id)
+                                channels = cast(
+                                    list[int],
+                                    await TargetUnionBind.filter(union_id=bind.union_id)
                                     .using_db(connection)
-                                    .values_list("channel_id", flat=True)
+                                    .values_list("channel_id", flat=True),
                                 )
                                 assigned_channel = max(channels) + 1 if channels else 1
                             assigned_channel = int(assigned_channel)
@@ -928,10 +947,11 @@ class TargetUnionInfo(UnionInfo):
                 if bind:
                     return bind.union_id == self.union_id
 
-                channels = await (
-                    TargetUnionBind.filter(union_id=self.union_id)
+                channels = cast(
+                    list[int],
+                    await TargetUnionBind.filter(union_id=self.union_id)
                     .using_db(connection)
-                    .values_list("channel_id", flat=True)
+                    .values_list("channel_id", flat=True),
                 )
                 channel_id = max(channels) + 1 if channels else 1
                 bind, _ = await TargetUnionBind.get_or_create(
@@ -1253,7 +1273,7 @@ class TargetUnionInfo(UnionInfo):
         query = TargetUnionBind.filter(union_id__in=[t.union_id for t in unions])
         if id_prefix:
             query = query.filter(target_id__startswith=id_prefix)
-        return list(await query.values_list("target_id", flat=True))
+        return cast(list[str], list(await query.values_list("target_id", flat=True)))
 
 
 class StoredData(DBModel):
@@ -1267,7 +1287,8 @@ class StoredData(DBModel):
     stored_key = fields.CharField(max_length=512, primary_key=True)
     value = fields.JSONField(default=[])
 
-    class Meta:
+    class Meta(DBModel.Meta):
+        abstract = False
         table = "stored_data"
 
 
@@ -1296,7 +1317,8 @@ class AnalyticsData(DBModel):
     # 统计命令按时间区间反复聚合，无索引时每次都是全表扫描
     timestamp = fields.DatetimeField(auto_now_add=True, db_index=True)
 
-    class Meta:
+    class Meta(DBModel.Meta):
+        abstract = False
         table = "analytics_data"
 
     @classmethod
@@ -1354,7 +1376,8 @@ class ModuleStatus(DBModel):
     module_name = fields.CharField(primary_key=True, max_length=255, unique=True)
     load = fields.BooleanField(default=False)
 
-    class Meta:
+    class Meta(DBModel.Meta):
+        abstract = False
         table = "module_status"
 
     @classmethod
@@ -1390,15 +1413,15 @@ class ModuleStatus(DBModel):
 
     @classmethod
     async def get_all_modules(cls) -> list[str]:
-        return await cls.all().values_list("module_name", flat=True)
+        return cast(list[str], await cls.all().values_list("module_name", flat=True))
 
     @classmethod
     async def get_loaded_modules(cls) -> list[str]:
-        return await cls.filter(load=True).values_list("module_name", flat=True)
+        return cast(list[str], await cls.filter(load=True).values_list("module_name", flat=True))
 
     @classmethod
     async def get_unloaded_modules(cls) -> list[str]:
-        return await cls.filter(load=False).values_list("module_name", flat=True)
+        return cast(list[str], await cls.filter(load=False).values_list("module_name", flat=True))
 
 
 class DBVersion(DBModel):
@@ -1410,7 +1433,8 @@ class DBVersion(DBModel):
 
     version = fields.IntField(primary_key=True)
 
-    class Meta:
+    class Meta(DBModel.Meta):
+        abstract = False
         table = "database_version"
 
 
@@ -1436,7 +1460,8 @@ class UnfriendlyActionRecords(DBModel):
     detail = fields.CharField(max_length=512)
     timestamp = fields.DatetimeField(auto_now_add=True)
 
-    class Meta:
+    class Meta(DBModel.Meta):
+        abstract = False
         table = "unfriendly_actions"
 
     @classmethod
@@ -1503,7 +1528,8 @@ class JobQueuesTable(DBModel):
     result = fields.JSONField(default={})
     timestamp = fields.DatetimeField(auto_now_add=True)
 
-    class Meta:
+    class Meta(DBModel.Meta):
+        abstract = False
         table = "job_queues"
         # 每个进程每 100 毫秒按这两列轮询一次，无索引时开销随表内行数线性增长
         # status / timestamp 索引用于低成本回收调用方异常退出后遗留的终态记录
@@ -1594,7 +1620,8 @@ class JobQueuePeersTable(DBModel):
     heartbeat_at = fields.DatetimeField(auto_now=True)
     lease_until = fields.DatetimeField(index=True)
 
-    class Meta:
+    class Meta(DBModel.Meta):
+        abstract = False
         table = "job_queue_peers"
         indexes = (("role", "service", "state"), ("state", "lease_until"))
 
@@ -1618,7 +1645,8 @@ class MaliciousLoginRecords(DBModel):
     blocked_until = fields.DatetimeField()
     created_date = fields.DatetimeField(auto_now_add=True)
 
-    class Meta:
+    class Meta(DBModel.Meta):
+        abstract = False
         table = "malicious_login"
 
     @classmethod

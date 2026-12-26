@@ -11,7 +11,7 @@ from copy import deepcopy
 from datetime import datetime, UTC
 from enum import Enum
 from pathlib import Path
-from typing import Any, TYPE_CHECKING
+from typing import Any, TYPE_CHECKING, Self, cast
 from urllib import parse
 
 import httpx
@@ -25,22 +25,15 @@ from core.config.network import proxy, ssl_verify
 from core.i18n import safe_strftime
 from core.logger import Logger
 from core.utils.cache import random_cache_path
+from core.utils.timezone import core_offset_text, core_tz
 
 if TYPE_CHECKING:
     from core.builtins.session.info import SessionInfo
+    from core.builtins.types import MessageElement
 
 
 class BaseElement:
     """消息元素基类。"""
-
-    @classmethod
-    def __name__(cls):
-        """
-        获取元素类名。
-
-        :return: 类的名称字符串
-        """
-        return cls.__name__
 
     def kecode(self):
         """转换为 KE 码格式（AkariBot 特定的消息格式）。
@@ -68,7 +61,7 @@ class PlainElement(BaseElement):
     allow_parse: bool = True
 
     @classmethod
-    def assign(cls, *texts: Any, disable_joke: bool = False, allow_parse: bool = True):
+    def assign(cls, *texts: Any, disable_joke: bool = False, allow_parse: bool = True) -> Self:
         """创建纯文本元素的工厂方法。
 
         :param texts: 文本内容（支持多个参数），每个参数会被转换为字符串并拼接
@@ -202,7 +195,9 @@ class URLElement(BaseElement):
     md_format_name: str | None = None
 
     @classmethod
-    def assign(cls, url: str, trusted: bool | None = None, md_format: bool = False, md_format_name: str | None = None):
+    def assign(
+        cls, url: str, trusted: bool | None = None, md_format: bool = False, md_format_name: str | None = None
+    ) -> Self:
         """创建 URL 元素的工厂方法。
 
         :param url: URL 地址
@@ -273,58 +268,26 @@ class FormattedTimeElement(BaseElement):
         """
         ftime_template = []
         if session_info:
-            dt = datetime.fromtimestamp(self.timestamp, UTC) + session_info.timezone_offset
+            locale = session_info.locale
+            tz = session_info.display_tz
+            tz_label = session_info.display_tz_label
+            date_key = "time.date.simple.format" if self.simple else "time.date.format"
+            time_key = "time.time.format" if self.seconds else "time.time.nosec.format"
+        else:
+            locale = None
+            tz = core_tz()
+            tz_label = core_offset_text()
+            date_key = "%Y-%m-%d" if self.simple else "%B %d, %Y"
+            time_key = "%H:%M:%S" if self.seconds else "%H:%M"
 
-            if self.date:
-                if self.simple:
-                    ftime_template.append(session_info.locale.t("time.date.simple.format"))
-                else:
-                    ftime_template.append(session_info.locale.t("time.date.format"))
-
-            if self.time:
-                if self.seconds:
-                    ftime_template.append(session_info.locale.t("time.time.format"))
-                else:
-                    ftime_template.append(session_info.locale.t("time.time.nosec.format"))
-
-            if self.timezone:
-                if session_info._tz_offset == "+0":
-                    ftime_template.append("(UTC)")
-                else:
-                    ftime_template.append(f"(UTC{session_info._tz_offset})")
-
-            return safe_strftime(dt, " ".join(ftime_template))
-
+        dt = datetime.fromtimestamp(self.timestamp, UTC).astimezone(tz)
         if self.date:
-            if self.simple:
-                ftime_template.append("%Y-%m-%d")
-            else:
-                ftime_template.append("%B %d, %Y")
-
+            ftime_template.append(locale.t(date_key) if locale else date_key)
         if self.time:
-            if self.seconds:
-                ftime_template.append("%H:%M:%S")
-            else:
-                ftime_template.append("%H:%M")
-
+            ftime_template.append(locale.t(time_key) if locale else time_key)
         if self.timezone:
-            tz_template = "(UTC)"
-            offset = datetime.now().astimezone().utcoffset()
-            if offset:
-                total_min = int(offset.total_seconds() // 60)
-                sign = "+" if total_min >= 0 else "-"
-                abs_min = abs(total_min)
-                hours = abs_min // 60
-                mins = abs_min % 60
-
-                if mins == 0:
-                    tz_template = f"(UTC{sign}{hours})" if hours != 0 else "(UTC)"
-                else:
-                    tz_template = f"(UTC{sign}{hours}:{mins:02d})"
-
-            ftime_template.append(tz_template)
-
-        return safe_strftime(datetime.fromtimestamp(self.timestamp), " ".join(ftime_template))
+            ftime_template.append("(UTC)" if tz_label == "+0" else f"(UTC{tz_label})")
+        return safe_strftime(dt, " ".join(ftime_template))
 
     def kecode(self, session_info: SessionInfo | None = None):
         """转换为 KE 码格式。
@@ -347,7 +310,7 @@ class FormattedTimeElement(BaseElement):
         time: bool = True,
         seconds: bool = True,
         timezone: bool = True,
-    ):
+    ) -> Self:
         """
         创建格式化时间元素的工厂方法。
 
@@ -389,7 +352,7 @@ class I18NContextElement(BaseElement):
         locale_failed_prompt: bool = True,
         disable_joke: bool = False,
         **kwargs: Any,
-    ):
+    ) -> Self:
         """
         创建多语言消息元素的工厂方法。
 
@@ -464,7 +427,7 @@ class ImageElement(BaseElement):
         headers: dict[str, Any] | None = None,
         max_h: int | None = None,
         allow_split: bool = True,
-    ):
+    ) -> Self:
         """创建图片元素的工厂方法。
 
         :param path: 图片来源，可以是：
@@ -643,7 +606,7 @@ class AudioElement(BaseElement):
     path: str
 
     @classmethod
-    def assign(cls, path: str | Path):
+    def assign(cls, path: str | Path) -> Self:
         """
         创建语音元素的工厂方法。
 
@@ -668,7 +631,7 @@ class VideoElement(BaseElement):
     path: str
 
     @classmethod
-    def assign(cls, path: str | Path):
+    def assign(cls, path: str | Path) -> Self:
         """
         创建语音元素的工厂方法。
 
@@ -694,7 +657,7 @@ class MentionElement(BaseElement):
     id: str
 
     @classmethod
-    def assign(cls, user_id: str):
+    def assign(cls, user_id: str) -> Self:
         """
         创建提及元素的工厂方法。
 
@@ -711,6 +674,75 @@ class MentionElement(BaseElement):
     def __str__(self):
         """返回 AT 码格式"""
         return f"<AT:{self.client}|{self.id}>"
+
+
+@define
+class CardElement(BaseElement):
+    """图文卡片消息元素。"""
+
+    title: str | None = None
+    description: str | None = None
+    url: str | None = None
+    pic_url: str | None = None
+
+    @classmethod
+    def assign(
+        cls,
+        title: str | None = None,
+        description: str | None = None,
+        url: str | None = None,
+        pic_url: str | None = None,
+    ) -> Self:
+        """创建图文卡片消息。"""
+        return deepcopy(
+            cls(
+                title=str(title) if title is not None else None,
+                description=str(description) if description is not None else None,
+                url=str(url) if url is not None else None,
+                pic_url=str(pic_url) if pic_url is not None else None,
+            )
+        )
+
+    def to_card(self) -> dict[str, Any]:
+        """转换为 QQ Bot 图文卡片载荷。"""
+        content = {
+            key: value
+            for key, value in (
+                ("title", self.title),
+                ("description", self.description),
+                ("url", self.url),
+                ("pic_url", self.pic_url),
+            )
+            if value is not None
+        }
+        return {"type": "tuwen", "content": content}
+
+    def to_message_chain(self) -> list[MessageElement]:
+        """在不支持卡片的平台上转换为可读消息。"""
+        values: list[MessageElement] = [
+            PlainElement.assign(text, disable_joke=True) for text in (self.title, self.description) if text
+        ]
+        if self.url:
+            values.append(URLElement.assign(self.url))
+        return values
+
+    def kecode(self):
+        """转换为 KE 码格式。"""
+        params = [
+            f"{key}={parse.quote(value, safe='')}"
+            for key, value in (
+                ("title", self.title),
+                ("description", self.description),
+                ("url", self.url),
+                ("pic_url", self.pic_url),
+            )
+            if value is not None
+        ]
+        return f"[KE:card,{','.join(params)}]" if params else "[KE:card]"
+
+    def __str__(self):
+        """返回 KE 码格式。"""
+        return self.kecode()
 
 
 def _as_inner_element(value: str | PlainElement | I18NContextElement) -> PlainElement | I18NContextElement:
@@ -759,7 +791,7 @@ class ActionTextElement(BaseElement):
         reference: bool = False,
         show_on_fallback: bool = True,
         quote_on_fallback: bool = False,
-    ):
+    ) -> Self:
         """
         创建指令操作元素的工厂方法。
 
@@ -801,10 +833,11 @@ class ActionTextElement(BaseElement):
         :return: 降级后的纯文本元素
         """
         resolved = self.resolve(session_info)
-        text = resolved.text.text
+        # resolve() 保证内层元素均为纯文本
+        text = cast(PlainElement, resolved.text).text
         if self.quote_on_fallback:
             text = session_info.locale.t("message.quotes", msg=text) if session_info else f'"{text}"'
-        show = resolved.show.text if (resolved.show and self.show_on_fallback) else ""
+        show = cast(PlainElement, resolved.show).text if (resolved.show and self.show_on_fallback) else ""
         if not show:
             return PlainElement.assign(text)
         if session_info:
@@ -817,9 +850,10 @@ class ActionTextElement(BaseElement):
         :return: KE 码格式的字符串
         """
         resolved = self.resolve()
-        params = [f"text={parse.quote(resolved.text.text, safe='')}"]
+        # resolve() 保证内层元素均为纯文本
+        params = [f"text={parse.quote(cast(PlainElement, resolved.text).text, safe='')}"]
         if resolved.show is not None:
-            params.append(f"show={parse.quote(resolved.show.text, safe='')}")
+            params.append(f"show={parse.quote(cast(PlainElement, resolved.show).text, safe='')}")
         params.append(f"reference={1 if self.reference else 0}")
         # 仅在非默认时写出，避免既有 KE 码平白变长
         if not self.show_on_fallback:
@@ -926,6 +960,7 @@ class ButtonElement(BaseElement):
     reply_id: str | None = None
     permission: ButtonPermission = ButtonPermission.OWNER
     click_limit: int | None = 1
+    small: bool = True
 
     @classmethod
     def assign(
@@ -935,7 +970,8 @@ class ButtonElement(BaseElement):
         reply_id: str | None = None,
         permission: ButtonPermission | str | bool | None = ButtonPermission.OWNER,
         click_limit: int | None = 1,
-    ):
+        small: bool = True,
+    ) -> Self:
         """创建单个按钮，show 为展示文本，value 为点击数据，permission 可设为 ``"all"``。"""
         payload = ButtonPayload.parse(value, reply_id, permission, click_limit)
         return deepcopy(
@@ -945,6 +981,7 @@ class ButtonElement(BaseElement):
                 reply_id=payload.reply_id,
                 permission=payload.permission,
                 click_limit=payload.click_limit,
+                small=bool(small),
             )
         )
 
@@ -964,6 +1001,8 @@ class ButtonElement(BaseElement):
             params.append("permission=all")
         if self.click_limit != 1:
             params.append(f"click_limit={self.click_limit or 0}")
+        if not self.small:
+            params.append("small=0")
         return f"[KE:button,{','.join(params)}]"
 
     def __str__(self):
@@ -978,7 +1017,7 @@ class ButtonRows:
     buttons: list[ButtonElement]
 
     @classmethod
-    def assign(cls, buttons: list[ButtonElement] | None = None):
+    def assign(cls, buttons: list[ButtonElement] | None = None) -> Self:
         """使用单个按钮元素组成一行。"""
         normalized = []
         for button in buttons or []:
@@ -995,7 +1034,7 @@ class ButtonFrameElement(BaseElement):
     rows: list[ButtonRows]
 
     @classmethod
-    def assign(cls, rows: list[ButtonRows] | None = None):
+    def assign(cls, rows: list[ButtonRows] | None = None) -> Self:
         """使用按钮行组成完整按钮区域。"""
         normalized = []
         for row in rows or []:
@@ -1019,6 +1058,7 @@ class ButtonFrameElement(BaseElement):
                         else {}
                     ),
                     **({"click_limit": button.click_limit or 0} if button.click_limit != 1 else {}),
+                    **({"small": False} if not button.small else {}),
                 }
                 for button in row.buttons
             ]
@@ -1041,7 +1081,7 @@ class EmbedFieldElement(BaseElement):
     inline: bool = False
 
     @classmethod
-    def assign(cls, name: str, value: str, inline: bool = False):
+    def assign(cls, name: str, value: str, inline: bool = False) -> Self:
         """
         创建 Embed 字段的工厂方法。
 
@@ -1089,7 +1129,7 @@ class EmbedElement(BaseElement):
         author: str | None = None,
         footer: str | None = None,
         fields: list[EmbedFieldElement] | None = None,
-    ):
+    ) -> Self:
         """
         创建 Embed 消息的工厂方法。
 
@@ -1139,9 +1179,7 @@ class EmbedElement(BaseElement):
             for f in self.fields if isinstance(self.fields, list) else [self.fields] if self.fields else []:
                 if session_info:
                     text_lst.append(
-                        f"{session_info.locale.t_str(f.name)}{session_info.locale.t('message.colon')}{
-                            session_info.locale.t_str(f.value)
-                        }"
+                        f"{session_info.locale.t('message.colon', name=session_info.locale.t_str(f.name), value=session_info.locale.t_str(f.value))}"
                     )
                 else:
                     text_lst.append(f"{f.name}: {f.value}")
@@ -1183,7 +1221,7 @@ class RawElement(BaseElement):
     value: str
 
     @classmethod
-    def assign(cls, value: str):
+    def assign(cls, value: str) -> Self:
         """
         创建原始元素的工厂方法。
 
@@ -1214,6 +1252,7 @@ __all__ = [
     "EmbedFieldElement",
     "EmbedElement",
     "MentionElement",
+    "CardElement",
     "ActionTextElement",
     "ButtonPermission",
     "normalize_button_click_limit",

@@ -11,7 +11,7 @@ from core.builtins.message.chain import MessageChain, match_kecode
 from core.builtins.message.internal import Image, I18NContext, Markdown, Plain
 from core.builtins.parser.hooks import HookPoint
 from core.component import module
-from core.config.base import CoreConfig
+from core.config.core import CoreConfig
 from core.constants.exceptions import (
     AbuseWarning,
     ExternalException,
@@ -36,7 +36,7 @@ BUG_EMOTES = tuple(sorted((COMMON_EMOTE_DIR / "bug").glob("*.gif")))
 
 
 async def send_common_emote(msg: "Bot.MessageSession", emotes: tuple[Path, ...]) -> None:
-    if not CoreConfig.use_emote or not msg.session_info.support_image or not emotes:
+    if not msg.session_info.emote_enabled or not msg.session_info.support_image or not emotes:
         return
     try:
         await msg.send_message(Image(Random.choice(emotes)), quote=False)
@@ -141,9 +141,10 @@ async def _execution_error(ctx: "Bot.ParserHookContext"):
 @errors.hook("format_error_detail")
 async def _format_error_detail_hook(ctx: "Bot.ModuleHookContext") -> MessageChain:
     text = ctx.args.get("text", "")
-    if not ctx.session_info.support_markdown:
+    session_info = ctx.session_info
+    if session_info is None or not session_info.support_markdown:
         return MessageChain.assign(Plain(str(text), disable_joke=True, allow_parse=False))
-    return format_error_detail(ctx.session_info, str(text))
+    return format_error_detail(session_info, str(text))
 
 
 __all__ = [

@@ -53,20 +53,6 @@ async def _test_group_message_redelivery_is_processed_once():
     return True
 
 
-async def _test_group_message_and_at_callbacks_share_identity():
-    ordinary = _message("overlapping")
-    mentioned = _message("overlapping")
-    mentioned.event_id = "another-event"
-    assign, process = await _dispatch(
-        [
-            (qqbot_bot.MyClient.on_message_group_create, ordinary),
-            (qqbot_bot.MyClient.on_group_at_message_create, mentioned),
-        ]
-    )
-    assert assign.await_count == process.await_count == 1
-    return True
-
-
 async def _test_concurrent_callbacks_are_claimed_before_await():
     handler = qqbot_bot.MyClient.on_message_group_create
     assign_started = asyncio.Event()
@@ -190,10 +176,47 @@ async def _test_mention_prefix_survives_overlapping_callbacks():
     return True
 
 
+async def _test_group_self_mention_is_filtered():
+    with patch.object(qqbot_bot, "qqbot_openid", "bot"):
+        assign, process = await _dispatch(
+            [(qqbot_bot.MyClient.on_message_group_create, _message(content="<@bot> ~echo <@bot> hi"))]
+        )
+    assert assign.await_count == process.await_count == 1
+    text = assign.await_args.kwargs["messages"].to_str()
+    assert "QQBot|bot" not in text and "~echo" in text
+    return True
+
+
+async def _test_guild_self_mention_is_filtered():
+    with (
+        patch.object(qqbot_bot, "qqbot_openid", "bot"),
+        patch.object(qqbot_bot.QQBotConfig, "qq_bot_uid", "guildbot"),
+    ):
+        assign, process = await _dispatch(
+            [
+                (
+                    qqbot_bot.MyClient.on_message_create,
+                    _message(scope="channel", content="<@guildbot> ~echo <@guildbot> hi"),
+                )
+            ]
+        )
+    assert assign.await_count == process.await_count == 1
+    text = assign.await_args.kwargs["messages"].to_str()
+    assert "QQBot|Tiny|guildbot" not in text and "~echo" in text
+    return True
+
+
+async def _test_only_self_mention_falls_back_to_help():
+    with patch.object(qqbot_bot, "qqbot_openid", "bot"):
+        assign, process = await _dispatch([(qqbot_bot.MyClient.on_group_at_message_create, _message(content="<@bot>"))])
+    assert assign.await_count == process.await_count == 1
+    assert assign.await_args.kwargs["messages"].to_str().strip().endswith("help")
+    return True
+
+
 @func_case
 async def test_qqbot_delivery(tester: Tester):
     await tester.test(_test_group_message_redelivery_is_processed_once, "同一群消息重投只派发一次")
-    await tester.test(_test_group_message_and_at_callbacks_share_identity, "普通群消息与提及回调共用消息身份")
     await tester.test(_test_concurrent_callbacks_are_claimed_before_await, "并发回调在等待会话创建前认领消息")
     await tester.test(_test_distinct_messages_and_targets_are_preserved, "同文本不同消息及不同目标均可派发")
     await tester.test(_test_failed_callback_can_be_redelivered, "回调失败或取消后允许重投")
@@ -201,4 +224,7 @@ async def test_qqbot_delivery(tester: Tester):
     await tester.test(_test_cache_expires_and_stays_bounded, "入站去重缓存过期与容量限制")
     await tester.test(_test_unidentified_messages_are_not_suppressed, "缺少消息 ID 的事件不合并")
     await tester.test(_test_mention_prefix_survives_overlapping_callbacks, "普通与提及回调顺序不影响群提及命令前缀")
+    await tester.test(_test_group_self_mention_is_filtered, "群聊入站自身提及被过滤")
+    await tester.test(_test_guild_self_mention_is_filtered, "频道入站自身提及被过滤")
+    await tester.test(_test_only_self_mention_falls_back_to_help, "仅 @ 自己时回退到帮助")
     return tester

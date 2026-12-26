@@ -2,7 +2,7 @@ import asyncio
 from pathlib import Path
 from urllib.parse import unquote
 from bs4 import BeautifulSoup
-from core.config import Config
+from core.builtins.config import Config
 from core.builtins.bot import Bot
 from core.builtins.message.internal import Plain
 from core.utils.http import get_url

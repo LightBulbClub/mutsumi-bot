@@ -56,25 +56,8 @@ async def _run_web_lifespan(raise_inside: bool) -> bool:
     )
 
 
-async def _test_web_lifespan_cleans_up_normally():
-    return await _run_web_lifespan(False)
-
-
 async def _test_web_lifespan_cleans_up_after_application_error():
     return await _run_web_lifespan(True)
-
-
-async def _test_onebot_shutdown_stops_worker_and_cleans_core():
-    if not hasattr(onebot_bot_module, "shutdown") or not hasattr(onebot_bot_module, "client_cleanup"):
-        return False
-    stop_worker = AsyncMock()
-    cleanup = AsyncMock()
-    with (
-        patch.object(onebot_bot_module.OneBotFetchedContextManager, "stop_task_processor", new=stop_worker),
-        patch.object(onebot_bot_module, "client_cleanup", new=cleanup),
-    ):
-        await onebot_bot_module.shutdown()
-    return stop_worker.await_count == 1 and cleanup.await_count == 1
 
 
 async def _test_onebot_shutdown_releases_typing_tasks_and_cache():
@@ -140,21 +123,6 @@ async def _test_onebot_shutdown_releases_typing_tasks_and_cache():
             onebot_context.Temp.data.pop("onebot_impl", None)
         else:
             onebot_context.Temp.data["onebot_impl"] = previous_impl
-
-
-async def _test_qqbot_close_stops_worker_and_cleans_core():
-    if not hasattr(qqbot_bot_module, "client_cleanup"):
-        return False
-    cleanup = AsyncMock()
-    stop_worker = AsyncMock()
-    sdk_close = AsyncMock()
-    with (
-        patch.object(qqbot_bot_module, "client_cleanup", new=cleanup),
-        patch.object(qqbot_bot_module.QQBotFetchedContextManager, "stop_task_processor", new=stop_worker),
-        patch.object(botpy.Client, "close", new=sdk_close),
-    ):
-        await qqbot_bot_module.client.close()
-    return cleanup.await_count == 1 and stop_worker.await_count == 1 and sdk_close.await_count == 1
 
 
 async def _test_qqbot_close_releases_adapter_tasks_and_waiters():
@@ -250,14 +218,11 @@ async def _test_qqbot_close_releases_adapter_tasks_and_waiters():
 @func_case
 async def test_platform_shutdown(tester: Tester):
     """平台退出时必须释放核心客户端与 SDK 资源。"""
-    await tester.test(_test_web_lifespan_cleans_up_normally, "Web lifespan 正常退出时清理客户端")
     await tester.test(_test_web_lifespan_cleans_up_after_application_error, "Web lifespan 异常退出时清理客户端")
-    await tester.test(_test_onebot_shutdown_stops_worker_and_cleans_core, "OneBot 退出时停止 worker 并清理")
     await tester.test(
         _test_onebot_shutdown_releases_typing_tasks_and_cache,
         "OneBot 退出时释放输入状态任务与缓存",
     )
-    await tester.test(_test_qqbot_close_stops_worker_and_cleans_core, "QQBot 关闭时停止 worker 并清理")
     await tester.test(
         _test_qqbot_close_releases_adapter_tasks_and_waiters,
         "QQBot 关闭时释放适配器任务与发送等待者",

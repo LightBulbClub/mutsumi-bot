@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import time
 import uuid
-from datetime import timedelta, datetime
+from datetime import date, datetime, timedelta, timezone, tzinfo
 from typing import Self
 
 from attrs import define, field
@@ -15,16 +16,17 @@ from core.builtins.session.event_types import EventName
 from core.builtins.session.features import Features
 from core.builtins.session.terms import build_term_candidates
 from core.builtins.utils import command_prefix
-from core.config.base import BaseConfig, CoreConfig
-from core.database.models import TargetUnionInfo, SenderUnionInfo
+from core.config import BaseConfig, CoreConfig
+from core.database.models import TargetUnionBind, TargetUnionInfo, SenderUnionInfo
 from core.i18n import Locale
-from core.utils.func import parse_time_string
+from core.logger import Logger
 from core.utils.session import inject_features
+from core.utils.timezone import core_offset, format_offset, parse_offset
 
 default_locale = BaseConfig.default_locale
 
 
-async def _none():
+async def _none() -> None:
     return None
 
 
@@ -32,6 +34,32 @@ def _current_client_peer_id() -> str | None:
     from core.constants import Info
 
     return (Info.peer_id or None) if Info.peer_role == "client" else None
+
+
+def _resolve_offset_text(value, fallback: str | None, source: str) -> str | None:
+    if value is None or value == "":
+        return fallback
+    offset = parse_offset(value)
+    if offset is None:
+        Logger.warning(f"Invalid {source} timezone offset {value!r}, falling back to {fallback!r}.")
+        return fallback
+    return format_offset(offset)
+
+
+def _resolve_offsets(
+    target_union_info: TargetUnionInfo, sender_union_info: SenderUnionInfo | None
+) -> tuple[str, timedelta, str | None, timedelta | None]:
+    core_label = format_offset(core_offset())
+    target_label = _resolve_offset_text(target_union_info.target_data.get("timezone_offset"), core_label, "scene")
+    target_label = target_label or core_label
+    target_offset = parse_offset(target_label)
+    if target_offset is None:
+        target_offset = core_offset()
+        target_label = format_offset(target_offset)
+    user_value = sender_union_info.sender_data.get("timezone_offset") if sender_union_info else None
+    user_label = _resolve_offset_text(user_value, None, "user")
+    user_offset = parse_offset(user_label) if user_label else None
+    return target_label, target_offset, user_label, user_offset
 
 
 @define
@@ -141,6 +169,7 @@ class SessionInfo:
     support_video: bool = False
     support_mention: bool = False
     support_embed: bool = False
+    support_card: bool = False
     support_delete: bool = False
     support_manage: bool = False
     support_permission_group: bool = False
@@ -157,7 +186,8 @@ class SessionInfo:
     support_button: bool = False
     support_markdown_toggle: bool = False
     timestamp: float | None = None
-    session_id: str | None = None
+    # 会话一律经 assign() 建立并分配 session_id；默认值仅用于反序列化等缺省情形。
+    session_id: str = ""
     # 场景 union 由 assign() 解析，解析不出即抛错，故此后必定有值；
     # 用户 union 则不同，没有 sender_id 的会话（如主动推送）本就没有它。
     target_union_info: TargetUnionInfo = field(default=None)
@@ -173,6 +203,8 @@ class SessionInfo:
     locale: Locale = field(factory=lambda: Locale(default_locale))
     _tz_offset: str | None = None
     timezone_offset: timedelta | None = None
+    _display_tz_offset: str | None = None
+    display_timezone_offset: timedelta | None = None
     bot_name: str | None = None
     bot_id: str | None = None
     muted: bool | None = None
@@ -184,7 +216,7 @@ class SessionInfo:
     platform_prefixes: list[str] = field(factory=list)
     # 主动推送的下一跳场景 ID 列表：本跳发送失败时，由客户端回调服务端改用列表中的下一个场景重发
     next_hops: list[str] = field(factory=list)
-    ctx_slot: int | None = 0
+    ctx_slot: int = 0
     fetch: bool = False
     # 是否为私聊场景。由平台适配器在构造会话时判定，各平台对「私聊」的表达互不相同
     # （QQ 为 Private、Discord 为 DM 频道、QQ 官方分 C2C 与频道私信等），核心不作推断。
@@ -239,11 +271,11 @@ class SessionInfo:
             sender_from = Alive.determine_sender_from(sender_id)
         if not client_name:
             client_name = Alive.determine_client(target_from)
-        timestamp = datetime.now().timestamp()
+        timestamp = time.time()
         session_id = str(uuid.uuid4())
         locale = Locale(target_union_info.locale, term_candidates=build_term_candidates(target_from, is_private))
         bot_name = locale.t("bot_name")
-        _tz_offset = target_union_info.target_data.get("timezone_offset", CoreConfig.timezone_offset)
+        target_label, target_offset, user_label, user_offset = _resolve_offsets(target_union_info, sender_union_info)
         platform_prefixes = list(prefixes) if prefixes is not None else []
         custom_prefixes = target_union_info.target_data.get("command_prefix", [])
         if isinstance(custom_prefixes, str):
@@ -275,13 +307,17 @@ class SessionInfo:
             sender_union_info=sender_union_info,
             target_union_id=target_union_info.union_id,
             sender_union_id=sender_union_info.union_id if sender_union_info else None,
-            target_channel_id=target_union_info.bind.channel_id if target_union_info.bind else 1,
+            target_channel_id=target_union_info.bind.channel_id
+            if isinstance(target_union_info.bind, TargetUnionBind)
+            else 1,
             locale=locale,
             muted=target_union_info.muted,
             bot_name=bot_name,
-            tz_offset=_tz_offset,
+            tz_offset=target_label,
             enabled_modules=target_union_info.modules,
-            timezone_offset=parse_time_string(_tz_offset),
+            timezone_offset=target_offset,
+            display_tz_offset=user_label,
+            display_timezone_offset=user_offset,
             petal=sender_union_info.petal if sender_union_info else None,
             prefixes=prefixes,
             platform_prefixes=platform_prefixes,
@@ -340,7 +376,7 @@ class SessionInfo:
         # 并可能绕过原 Union 上的封禁、静音或模块配置。
         if self.sender_id and sender_union_info is None:
             raise ValueError(f"SenderUnionInfo not found for sender_id: {self.sender_id}")
-        if self.target_id and target_union_info is None:
+        if target_union_info is None:
             raise ValueError(f"TargetUnionInfo not found for target_id: {self.target_id}")
         self.sender_union_info = sender_union_info
         self.sender_union_id = sender_union_info.union_id if sender_union_info else None
@@ -355,8 +391,12 @@ class SessionInfo:
             target_union_info.locale, term_candidates=build_term_candidates(self.target_from, self.is_private)
         )
         self.bot_name = self.locale.t("bot_name")
-        self._tz_offset = target_union_info.target_data.get("timezone_offset", CoreConfig.timezone_offset)
-        self.timezone_offset = parse_time_string(self._tz_offset)
+        (
+            self._tz_offset,
+            self.timezone_offset,
+            self._display_tz_offset,
+            self.display_timezone_offset,
+        ) = _resolve_offsets(target_union_info, sender_union_info)
         custom_prefixes = target_union_info.target_data.get("command_prefix", [])
         if isinstance(custom_prefixes, str):
             custom_prefixes = [custom_prefixes]
@@ -369,7 +409,7 @@ class SessionInfo:
             enabled_modules.extend(name for name in related_names if name not in enabled_modules)
         self.enabled_modules = enabled_modules
         bind = self.target_union_info.bind if self.target_union_info else None
-        self.target_channel_id = bind.channel_id if bind else 1
+        self.target_channel_id = bind.channel_id if isinstance(bind, TargetUnionBind) else 1
 
     def get_common_target_id(self) -> str:
         """获取场景的常用 ID。"""
@@ -380,6 +420,12 @@ class SessionInfo:
         if self.sender_id:
             return self.sender_id.split("|")[-1]
         return ""
+
+    def require_sender_union_info(self) -> SenderUnionInfo:
+        """获取当前会话的用户 union 信息；没有用户身份的会话抛出 ValueError。"""
+        if self.sender_union_info is None:
+            raise ValueError("SenderUnionInfo is not available for this session")
+        return self.sender_union_info
 
     @property
     def channel_key(self) -> str:
@@ -406,6 +452,72 @@ class SessionInfo:
         :return: 是否发出提示；场景未设置过时默认发出。
         """
         return self.target_union_info.target_data.get("invalid_module_prompt", True)
+
+    @property
+    def emote_enabled(self) -> bool:
+        """本会话是否使用表情资源。"""
+        target_data = (self.target_union_info.target_data or {}) if self.target_union_info else {}
+        return CoreConfig.use_emote and target_data.get("use_emote", True)
+
+    @property
+    def dark_mode(self) -> bool:
+        """本会话是否使用深色模式渲染图片。
+
+        :return: 是否使用深色模式；用户未设置过或会话无用户信息时为浅色。
+        """
+        if not self.sender_union_info:
+            return False
+        return self.sender_union_info.sender_data.get("dark_mode", False)
+
+    @property
+    def target_offset(self) -> timedelta:
+        """模块业务使用的场景偏移量。"""
+        if self.timezone_offset is not None:
+            return self.timezone_offset
+        if self._tz_offset:
+            offset = parse_offset(self._tz_offset)
+            if offset is not None:
+                return offset
+        return core_offset()
+
+    @property
+    def display_offset(self) -> timedelta:
+        """向用户展示时间使用的偏移量。"""
+        if self.display_timezone_offset is not None:
+            return self.display_timezone_offset
+        if self._display_tz_offset:
+            offset = parse_offset(self._display_tz_offset)
+            if offset is not None:
+                return offset
+        return self.target_offset
+
+    @property
+    def tz(self) -> tzinfo:
+        """模块业务使用的时区。"""
+        return timezone(self.target_offset)
+
+    @property
+    def display_tz(self) -> tzinfo:
+        """向用户展示时间使用的时区。"""
+        return timezone(self.display_offset)
+
+    @property
+    def tz_label(self) -> str:
+        """场景偏移量的规范字符串。"""
+        return format_offset(self.target_offset)
+
+    @property
+    def display_tz_label(self) -> str:
+        """展示偏移量的规范字符串。"""
+        return format_offset(self.display_offset)
+
+    def now(self) -> datetime:
+        """取场景时区的当前时间。"""
+        return datetime.now(self.tz)
+
+    def today(self) -> date:
+        """取场景时区的当前日期。"""
+        return self.now().date()
 
 
 @define

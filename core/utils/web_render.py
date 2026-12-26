@@ -1,4 +1,5 @@
 from pathlib import Path
+from typing import Literal, cast
 
 from akari_bot_webrender.functions.main import WebRender
 from akari_bot_webrender.functions.options import (
@@ -9,16 +10,17 @@ from akari_bot_webrender.functions.options import (
     SectionScreenshotOptions,
     LegacyScreenshotOptions,
     RawOptions,
+    ReplaceElementScreenshotOptions,
 )
 
-from core.config import format_url
 from core.config.webrender import WebRenderConfig
 from core.constants.path import logs_path
 from core.logger import Logger
+from core.utils.func import format_url
 
 enable_web_render = WebRenderConfig.enable
 remote_web_render_url = format_url(WebRenderConfig.remote_web_render_url)
-web_render_browser = WebRenderConfig.browser_type
+web_render_browser = cast(Literal["chrome", "chromium", "firefox"], WebRenderConfig.browser_type)
 browser_executable_path = WebRenderConfig.browser_executable_path
 remote_only = WebRenderConfig.remote_only
 
@@ -78,4 +80,5 @@ __all__ = [
     "SectionScreenshotOptions",
     "LegacyScreenshotOptions",
     "RawOptions",
+    "ReplaceElementScreenshotOptions",
 ]

@@ -1,11 +1,12 @@
 import re
+from typing import Annotated
 
 import orjson
 
 from core.builtins.bot import Bot
 from core.builtins.message.internal import I18NContext
 from core.component import module
-from core.config import CFGManager
+from core.builtins.config import CFGManager
 from core.logger import Logger
 from core.types import Param
 from core.utils.func import is_float, is_int
@@ -22,7 +23,9 @@ async def _(msg: Bot.MessageSession, k: str, table_name: str | None = None):
     "write <k> <v> [<table_name>] [-s] {{I18N:core.help.config.write}}",
     options_desc={"-s": "{I18N:core.help.config.write.option.s}"},
 )
-async def _(msg: Bot.MessageSession, k: str, v: str, table_name: str | None = None, secret: Param("-s", bool) = False):
+async def _(
+    msg: Bot.MessageSession, k: str, v: str, table_name: str | None = None, secret: Annotated[bool, Param("-s")] = False
+):
     if v.lower() == "true":
         v_ = True
     elif v.lower() == "false":

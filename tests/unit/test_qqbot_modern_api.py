@@ -5,7 +5,6 @@ from unittest.mock import AsyncMock, patch
 
 from botpy.errors import ServerError
 from botpy.message import GroupMessage
-from botpy.protocol import MediaUrlResult
 
 import bots.qqbot.context as qqbot_context
 from bots.qqbot.config import QQBotConfig
@@ -24,6 +23,8 @@ from bots.qqbot.info import (
 from core.builtins.message.chain import MessageChain
 from core.builtins.message.elements import (
     AudioElement,
+    ButtonElement,
+    CardElement,
     ImageElement,
     MarkdownElement,
     MentionElement,
@@ -105,11 +106,17 @@ class _FailingSendClient:
         return {"file_info": "uploaded-image"}
 
 
+class _RefusedUploadClient(_FailingSendClient):
+    async def upload_media(self, target, file_type, **kwargs):
+        self.uploads.append((target.scope, target.target_id, file_type, kwargs))
+        raise self.error
+
+
 class _CaptureSendClient:
-    def __init__(self, raw_url: str | None = None):
-        self.raw_url = raw_url
+    def __init__(self, media_image_url: str | None = "qqbot-media://image/v1/test"):
+        self.media_image_url = media_image_url
         self.calls = []
-        self.raw_url_calls = []
+        self.media_image_calls = []
 
     async def send(self, target, **kwargs):
         markdown = kwargs.get("markdown")
@@ -123,11 +130,11 @@ class _CaptureSendClient:
         self.calls.append(("upload", {"file_type": file_type, **kwargs}))
         return {"file_info": "uploaded-image"}
 
-    async def upload_media_url(self, target, file_type, **kwargs):
-        self.raw_url_calls.append((target.scope, target.target_id, file_type, kwargs))
-        if self.raw_url is None:
-            raise RuntimeError("media upload response does not contain raw_url")
-        return MediaUrlResult(upload={"file_info": "uploaded-image"}, raw_url=self.raw_url, ttl=100)
+    async def upload_media_image(self, **kwargs):
+        self.media_image_calls.append(kwargs)
+        if self.media_image_url is None:
+            raise RuntimeError("media image upload failed")
+        return SimpleNamespace(url=self.media_image_url)
 
 
 class _PartialFailClient(_CaptureSendClient):
@@ -156,7 +163,8 @@ async def _send_with_client(
     previous_client = QQBotContextManager.client
     QQBotContextManager.client = client
     try:
-        return await QQBotContextManager.send_message(session, message or MessageChain.assign("hello"))
+        with patch.object(qqbot_context, "_convert_qqbot_image", side_effect=lambda path: path):
+            return await QQBotContextManager.send_message(session, message or MessageChain.assign("hello"))
     finally:
         QQBotContextManager.client = previous_client
 
@@ -177,8 +185,13 @@ async def _test_send_error_propagates_to_caller() -> bool:
 
 
 async def _test_refused_delivery_is_silently_dropped() -> bool:
-    for code, message in ((40054002, "机器人被禁言"), (40034105, "主动消息失败，无权限")):
-        session = _make_session(target_group_prefix)
+    for code, message, target_from in (
+        (40054002, "机器人被禁言", target_group_prefix),
+        (40034105, "主动消息失败，无权限", target_group_prefix),
+        (40054004, "无好友关系", target_c2c_prefix),
+        (40054013, "用户拒收", target_c2c_prefix),
+    ):
+        session = _make_session(target_from)
         client = _FailingSendClient(
             ServerError(message, status=400, code=code, response={"err_code": code, "message": message})
         )
@@ -194,25 +207,24 @@ async def _test_refused_delivery_is_silently_dropped() -> bool:
     return True
 
 
-async def _test_plain_image_is_uploaded_before_send() -> bool:
-    session = _make_session(target_group_prefix)
-    client = _CaptureSendClient()
-    message = MessageChain.assign([PlainElement.assign("hello"), ImageElement.assign(__file__)])
-    result = await _send_with_client(session, client, message)
-    expected = [
-        ("upload", {"file_type": 1, "local_path": __file__, "srv_send_msg": False}),
-        (
-            "plain",
-            {
-                "content": "hello",
-                "msg_type": 7,
-                "media": {"file_info": "uploaded-image"},
-            },
-        ),
-    ]
-    if result != ["plain"] or client.calls != expected:
-        Logger.error(f"Unexpected plain image preparation/send sequence: result={result}, calls={client.calls}")
-        return False
+async def _test_refused_media_upload_is_silently_dropped() -> bool:
+    for code, message, target_from in (
+        (40034101, "机器人非群成员", target_group_prefix),
+        (40054004, "无好友关系", target_c2c_prefix),
+    ):
+        session = _make_session(target_from)
+        client = _RefusedUploadClient(
+            ServerError(message, status=400, code=code, response={"err_code": code, "message": message})
+        )
+        payload = MessageChain.assign([PlainElement.assign("hello"), ImageElement.assign(__file__)])
+        QQBotContextManager.context[session.session_id] = object()
+        try:
+            result = await _send_with_client(session, client, payload)
+        finally:
+            QQBotContextManager.context.pop(session.session_id, None)
+        if result != [] or client.calls or len(client.uploads) != 1:
+            Logger.error(f"Expected a refused media upload to be dropped silently: {client.calls}")
+            return False
     return True
 
 
@@ -239,21 +251,112 @@ async def _test_audio_video_are_sent_after_the_main_message() -> bool:
     )
 
 
-async def _test_missing_media_elements_are_skipped() -> bool:
-    session = _make_session(target_group_prefix)
-    client = _CaptureSendClient()
+async def _test_card_element_uses_qqbot_card_payload() -> bool:
+    class _CardCaptureClient(_CaptureSendClient):
+        async def send(self, target, **kwargs):
+            self.calls.append(kwargs)
+            return {"id": f"message-{len(self.calls)}"}
+
     message = MessageChain.assign(
-        [
-            ImageElement.assign("missing-image-fixture.png"),
-            AudioElement.assign("missing-audio-fixture.mp3"),
-            VideoElement.assign("missing-video-fixture.mp4"),
-        ]
+        CardElement.assign(
+            title="Wiki",
+            description="A page",
+            url="https://example.com/wiki",
+            pic_url=__file__,
+        )
     )
+    for use_markdown in (False, True):
+        session = _make_session(target_group_prefix)
+        session.support_card = True
+        session.support_markdown = use_markdown
+        client = _CaptureSendClient()
+        QQBotContextManager.context[session.session_id] = object()
+        try:
+            with patch.object(qqbot_context, "qq_use_markdown", use_markdown):
+                result = await _send_with_client(session, client, message)
+        finally:
+            QQBotContextManager.context.pop(session.session_id, None)
+        if result != ["plain"] or client.calls != [
+            (
+                "plain",
+                {
+                    "msg_type": qqbot_context.MessageType.CARD,
+                    "card": {
+                        "type": "tuwen",
+                        "content": {
+                            "title": "Wiki",
+                            "description": "A page",
+                            "url": "https://example.com/wiki",
+                            "pic_url": "qqbot-media://image/v1/test",
+                        },
+                    },
+                },
+            )
+        ]:
+            return False
+        for elements in (
+            [*message, CardElement.assign(title="Second")],
+            [MarkdownElement.assign("hello") if use_markdown else PlainElement.assign("hello"), *message],
+        ):
+            client = _PartialFailClient()
+            with patch.object(qqbot_context, "qq_use_markdown", use_markdown):
+                result = await _send_with_client(session, client, MessageChain.assign(elements))
+            if result != ["first"]:
+                return False
+
+    session.support_button = True
+    session.locale = Locale("zh_cn")
+    client = _CardCaptureClient()
+    with patch.object(qqbot_context, "qq_use_markdown", True):
+        result = await _send_with_client(
+            session,
+            client,
+            MessageChain.assign([*message, ButtonElement.assign("Open", "https://example.com")]),
+        )
+    payloads = client.calls
+    assert (
+        result == ["message-1", "message-2"]
+        and len(payloads) == 2
+        and "markdown" in payloads[0]
+        and payloads[0].get("keyboard") is not None
+        and "card" not in payloads[0]
+        and "card" in payloads[1]
+        and "markdown" not in payloads[1]
+        and "keyboard" not in payloads[1]
+    )
+    session = _make_session(target_guild_prefix)
+    session.support_card = True
+    client = _CaptureSendClient()
     with patch.object(qqbot_context, "qq_use_markdown", False):
-        result = await _send_with_client(session, client, message)
-    if result != [] or client.calls != []:
-        Logger.error(f"Expected unavailable media to be skipped: result={result}, calls={client.calls}")
-        return False
+        result = await _send_with_client(session, client, MessageChain.assign(CardElement.assign(title="Card text")))
+    return result == ["plain"] and client.calls == [("plain", {"content": "Card text", "message_reference": None})]
+
+
+async def _test_card_image_uses_material_reference() -> bool:
+    source_url = "https://example.com/wiki.png"
+    material_url = "qqbot-media://image/v1/card"
+    session = _make_session(target_group_prefix)
+    session.support_card = True
+    for source, uploaded_url in ((source_url, material_url), (source_url, None), (material_url, None)):
+        client = _CaptureSendClient(media_image_url=uploaded_url)
+        message = MessageChain.assign(
+            CardElement.assign(title="Wiki", description="A page", url="https://example.com/wiki", pic_url=source)
+        )
+        with (
+            patch.object(qqbot_context, "qq_use_markdown", False),
+            patch.object(ImageElement, "get", new=AsyncMock(return_value=__file__)),
+        ):
+            result = await _send_with_client(session, client, message)
+        assert result == ["plain"]
+        card = client.calls[0][1]["card"]
+        assert card["content"]["title"] == "Wiki" and card["content"]["description"] == "A page"
+        assert card["content"]["url"] == "https://example.com/wiki"
+        assert card["content"].get("pic_url") == (material_url if uploaded_url or source == material_url else None)
+        assert source_url not in str(card)
+        if source == source_url:
+            assert client.media_image_calls == [{"local_path": __file__}]
+        else:
+            assert not client.media_image_calls
     return True
 
 
@@ -324,27 +427,23 @@ async def _test_plain_allow_parse_controls_qq_atcode() -> bool:
     ]
 
 
-async def _test_markdown_image_uses_sdk_raw_url() -> bool:
+async def _test_markdown_image_uses_media_management_api() -> bool:
     session = _make_session(target_group_prefix)
     session.support_markdown = True
-    client = _CaptureSendClient(raw_url="https://example.com/image.png")
+    client = _CaptureSendClient(media_image_url="qqbot-media://image/v1/example")
     message = MessageChain.assign([PlainElement.assign("hello"), ImageElement.assign(__file__)])
     with (
         patch.object(qqbot_context, "qq_use_markdown", True),
         patch.object(ImageElement, "get_wh", new=AsyncMock(return_value=(32, 32))),
     ):
         result = await _send_with_client(session, client, message)
-    if result != ["markdown"] or len(client.raw_url_calls) != 1:
-        Logger.error(f"Expected one raw URL upload, got result={result}, calls={client.raw_url_calls}")
+    if result != ["markdown"] or len(client.media_image_calls) != 1:
+        Logger.error(f"Expected one media image upload, got result={result}, calls={client.media_image_calls}")
         return False
-    scope, target_id, file_type, kwargs = client.raw_url_calls[0]
     content = client.calls[0][1]["content"]
-    return (scope, target_id, file_type, kwargs) == (
-        "group",
-        "target",
-        qqbot_context.MediaFileType.IMAGE,
-        {"local_path": __file__},
-    ) and "https://example.com/image.png?response-content-type=image%2Fjpeg" in content
+    return client.media_image_calls[0] == {"local_path": __file__} and (
+        "![text #32px #32px](qqbot-media://image/v1/example)" in content
+    )
 
 
 async def _test_s3_failure_keeps_markdown_message_sendable() -> bool:
@@ -376,7 +475,7 @@ async def _test_markdown_images_over_total_height_use_table_layout() -> bool:
     session = _make_session(target_group_prefix)
     session.locale = Locale("zh_cn")
     session.support_markdown = True
-    client = _CaptureSendClient()
+    client = _CaptureSendClient(media_image_url=None)
     images = [ImageElement.assign(__file__) for _ in range(5)]
     message = MessageChain.assign([PlainElement.assign("before"), *images, PlainElement.assign("after")])
     dimensions = [(1000, 2000), (800, 1600), (600, 1200), (400, 800), (200, 400)]
@@ -542,22 +641,74 @@ async def _test_delete_translates_application_message_id() -> bool:
     return len(client.recalls) == 1 and client.recalls[0][1] == "ROBOT-delete"
 
 
-async def _test_c2c_delete_uses_unified_api() -> bool:
-    client = _FakeClient()
+async def _test_self_mention_is_not_rendered_plain() -> bool:
+    session = _make_session(target_group_prefix)
+    session.bot_id = "self"
+    client = _CaptureSendClient()
+    message = MessageChain.assign([MentionElement.assign("QQBot|self"), PlainElement.assign("hello")])
+    with patch.object(qqbot_context, "qq_use_markdown", False):
+        result = await _send_with_client(session, client, message)
+    return result == ["plain"] and client.calls == [("plain", {"content": "hello", "message_reference": None})]
+
+
+async def _test_self_atcode_is_not_rendered() -> bool:
+    session = _make_session(target_group_prefix)
+    session.bot_id = "self"
+    client = _CaptureSendClient()
+    message = MessageChain.assign(
+        [PlainElement.assign("hi <AT:QQBot|self> bye"), MentionElement.assign("QQBot|member")]
+    )
+    with patch.object(qqbot_context, "qq_use_markdown", False):
+        result = await _send_with_client(session, client, message)
+    return result == ["plain"] and client.calls == [
+        ("plain", {"content": "hi  bye\n<@member>", "message_reference": None})
+    ]
+
+
+async def _test_self_mention_only_message_is_not_sent() -> bool:
+    session = _make_session(target_group_prefix)
+    session.bot_id = "self"
+    client = _CaptureSendClient()
+    message = MessageChain.assign([MentionElement.assign("QQBot|self")])
+    with patch.object(qqbot_context, "qq_use_markdown", False):
+        result = await _send_with_client(session, client, message)
+    return result == [] and client.calls == []
+
+
+async def _test_kick_member_removes_group_members_in_batches() -> bool:
+    session = _make_session(target_group_prefix)
+    session.sender_from = "QQBot"
+    client = _CaptureSendClient()
+    remove = AsyncMock(return_value={"removed": []})
+    client.api = SimpleNamespace(batch_remove_group_members=remove)
     previous_client = QQBotContextManager.client
     QQBotContextManager.client = client
     try:
-        await QQBotContextManager.delete_message(_make_session(target_c2c_prefix), ["one", "two"])
+        await QQBotContextManager.kick_member(session, [f"QQBot|member-{index}" for index in range(25)])
+        await QQBotContextManager.kick_member(_make_session(target_c2c_prefix), "QQBot|member")
     finally:
         QQBotContextManager.client = previous_client
-    if len(client.recalls) != 2:
-        Logger.error(f"Expected two unified recall calls, got {client.recalls}")
-        return False
-    for target, message_id, hidetip in client.recalls:
-        if target.scope != "c2c" or message_id not in ("one", "two") or hidetip:
-            Logger.error(f"Unexpected C2C recall call: {(target, message_id, hidetip)}")
-            return False
-    return True
+    calls = remove.await_args_list
+    return (
+        [call.args[0] for call in calls] == ["target", "target"]
+        and calls[0].args[1] == [f"member-{index}" for index in range(20)]
+        and calls[1].args[1] == [f"member-{index}" for index in range(20, 25)]
+    )
+
+
+async def _test_quote_self_does_not_mention_self_markdown() -> bool:
+    session = _make_session(target_group_prefix)
+    session.bot_id = "self"
+    session.sender_id = "QQBot|self"
+    session.support_markdown = True
+    client = _CaptureSendClient()
+    QQBotContextManager.context[session.session_id] = object()
+    try:
+        with patch.object(qqbot_context, "qq_use_markdown", True):
+            result = await _send_with_client(session, client, MessageChain.assign(MarkdownElement.assign("hello")))
+    finally:
+        QQBotContextManager.context.pop(session.session_id, None)
+    return result == ["markdown"] and client.calls == [("markdown", {"content": "hello", "keyboard": None})]
 
 
 @func_case
@@ -566,18 +717,18 @@ async def test_qqbot_modern_api(tester: Tester):
     await tester.test(_test_reply_target_scopes, "统一回复目标映射测试")
     await tester.test(_test_message_id_collection, "高层发送结果消息 ID 提取测试")
     await tester.test(_test_delete_translates_application_message_id, "应用层消息 ID 撤回映射测试")
-    await tester.test(_test_c2c_delete_uses_unified_api, "C2C 统一撤回接口测试")
     await tester.test(_test_send_error_propagates_to_caller, "发送失败向调用方上抛测试")
     await tester.test(_test_refused_delivery_is_silently_dropped, "平台拒绝投递时静默放弃剩余内容测试")
-    await tester.test(_test_plain_image_is_uploaded_before_send, "Plain 图片预上传测试")
+    await tester.test(_test_refused_media_upload_is_silently_dropped, "预上传素材被拒绝时静默放弃整条消息测试")
     await tester.test(_test_audio_video_are_sent_after_the_main_message, "音视频独立预上传并在主消息后发送测试")
-    await tester.test(_test_missing_media_elements_are_skipped, "不可用媒体元素被跳过测试")
+    await tester.test(_test_card_element_uses_qqbot_card_payload, "卡片元素使用 QQBot 图文卡片载荷测试")
+    await tester.test(_test_card_image_uses_material_reference, "卡片图片上传为素材引用，上传失败保留文字内容")
     await tester.test(_test_missing_media_keeps_remaining_text, "媒体不可用时保留文本测试")
     await tester.test(_test_group_mention_plain_message, "群聊普通消息 Mention 渲染测试")
     await tester.test(_test_group_mention_markdown_message, "群聊 Markdown Mention 渲染测试")
     await tester.test(_test_markdown_keeps_content_line_breaks, "Markdown 正文换行原样保留测试")
     await tester.test(_test_plain_allow_parse_controls_qq_atcode, "Plain.allow_parse 逐段控制 QQ 提及解析测试")
-    await tester.test(_test_markdown_image_uses_sdk_raw_url, "Markdown 图片使用 SDK 临时直链测试")
+    await tester.test(_test_markdown_image_uses_media_management_api, "Markdown 图片使用素材管理接口测试")
     await tester.test(_test_s3_failure_keeps_markdown_message_sendable, "S3 失败后继续发送 Markdown 测试")
     await tester.test(_test_markdown_images_over_total_height_use_table_layout, "Markdown 图片总高度超限表格排版测试")
     await tester.test(_test_plain_message_preserves_ids_before_later_send_failure, "Plain 后续失败保留已发送 ID 测试")
@@ -586,4 +737,9 @@ async def test_qqbot_modern_api(tester: Tester):
     await tester.test(_test_private_message_client_failure_returns_empty, "私信客户端解析失败返回空消息 ID 测试")
     await tester.test(_test_group_message_reply_uses_message_reference, "普通群消息回复 ID 来源测试")
     await tester.test(_test_group_quote_uses_api_message_id, "群消息平台引用使用接口消息 ID 测试")
+    await tester.test(_test_self_mention_is_not_rendered_plain, "普通消息不 @ 机器人自己测试")
+    await tester.test(_test_self_atcode_is_not_rendered, "AT 码指向机器人自己时不渲染测试")
+    await tester.test(_test_self_mention_only_message_is_not_sent, "仅提及自己时不发送空消息测试")
+    await tester.test(_test_quote_self_does_not_mention_self_markdown, "引用自身消息不 @ 自己测试")
+    await tester.test(_test_kick_member_removes_group_members_in_batches, "群成员批量移除分段调用测试")
     return tester

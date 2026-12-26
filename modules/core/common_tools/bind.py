@@ -2,7 +2,7 @@ import asyncio
 
 from core.builtins.bot import Bot
 from core.builtins.message.internal import I18NContext, Plain
-from core.config.base import CoreConfig
+from core.config.core import CoreConfig
 from core.component import module
 from core.database.models import (
     UNION_SCOPE_SENDER,
@@ -33,6 +33,9 @@ from core.utils.union_merge import (
 
 HANDSHAKE_EXPIRED = 30  # 通道握手超时（秒）
 HANDSHAKE_TOKEN_LENGTH = 20
+
+PUSH_PRIORITY_MIN = 0
+PUSH_PRIORITY_MAX = 100
 
 # 自动配对为多个机器人共处同一场景的情形预留，默认关闭。命令是否注册在导入时即已确定，
 # 因此取一份快照，改动配置须重启机器人方能生效。
@@ -111,12 +114,19 @@ async def _channel_lines(msg: Bot.MessageSession) -> list:
         return [I18NContext("core.message.bind.channel.unknown")]
     channel_id = msg.session_info.target_channel_id
 
-    channels = await TargetUnionBind.list_channels(union_id)
-    siblings = [target_id for target_id, cid in channels.items() if cid == channel_id]
+    siblings = [row for row in await TargetUnionBind.list_push_order(union_id) if row[1] == channel_id]
     return [
         I18NContext("core.message.bind.channel.info", channel=channel_id),
         I18NContext("core.message.bind.channel.info.shared", count=len(siblings)),
-        *id_lines(siblings),
+        *[
+            I18NContext(
+                "core.message.bind.channel.info.entry",
+                id=target_id,
+                priority=priority,
+                disable_joke=True,
+            )
+            for target_id, _, priority in siblings
+        ],
         *channel_hint_lines(msg),
     ]
 
@@ -137,7 +147,7 @@ b = module(
 
 @b.command("{{I18N:core.help.bind}}")
 async def _(msg: Bot.MessageSession):
-    sender_union_info = msg.session_info.sender_union_info
+    sender_union_info = msg.session_info.require_sender_union_info()
     target_union_info = msg.session_info.target_union_info
     sender_ids = await sender_union_info.list_bound_ids()
     target_ids = await target_union_info.list_bound_ids()
@@ -157,7 +167,7 @@ async def _(msg: Bot.MessageSession):
 
 @b.command("self {{I18N:core.help.bind.self}}")
 async def _(msg: Bot.MessageSession):
-    sender_union_info = msg.session_info.sender_union_info
+    sender_union_info = msg.session_info.require_sender_union_info()
     bound_ids = await sender_union_info.list_bound_ids()
     await msg.finish(
         [
@@ -171,16 +181,18 @@ async def _(msg: Bot.MessageSession):
 @b.command("start {{I18N:core.help.bind.start}}")
 async def _(msg: Bot.MessageSession):
     session_info = msg.session_info
+    sender_union_info = session_info.require_sender_union_info()
+    target_union_info = session_info.target_union_info
     if session_info.is_private:
         # 私聊中的用户身份与私聊场景属于同一数据边界，应一并绑定，
         # 否则换个平台私聊机器人时数据仍是两份。
         await issue_code(
             msg,
             _sender_bind_codes,
-            session_info.sender_union_info.union_id,
-            session_info.sender_id,
+            sender_union_info.union_id,
+            session_info.sender_id or "",
             "core.message.bind.start.private.prompt",
-            extra={"target_union_id": session_info.target_union_info.union_id, "is_private": True},
+            extra={"target_union_id": target_union_info.union_id, "is_private": True},
         )
     # 场景组绑定会改动整个场景的数据，需要管理员权限；私聊则无此顾虑，故在此处而非命令级校验。
     if not await msg.check_permission():
@@ -188,7 +200,7 @@ async def _(msg: Bot.MessageSession):
     await issue_code(
         msg,
         _target_bind_codes,
-        session_info.target_union_info.union_id,
+        target_union_info.union_id,
         session_info.target_id,
         "core.message.bind.target.code.prompt",
         extra={"is_private": False},
@@ -197,7 +209,7 @@ async def _(msg: Bot.MessageSession):
 
 @b.command("self remove <user> {{I18N:core.help.bind.self.remove}}")
 async def _(msg: Bot.MessageSession, user: str):
-    sender_union_info = msg.session_info.sender_union_info
+    sender_union_info = msg.session_info.require_sender_union_info()
     bound_ids = await sender_union_info.list_bound_ids()
     if user not in bound_ids:
         await msg.finish(I18NContext("core.message.bind.self.remove.not_bound"))
@@ -242,7 +254,7 @@ async def _(msg: Bot.MessageSession, target: str):
 
 async def _bind_private(msg: Bot.MessageSession, entry: dict) -> None:
     session_info = msg.session_info
-    sender_current = session_info.sender_union_info
+    sender_current = session_info.require_sender_union_info()
     target_current = session_info.target_union_info
 
     # 生成绑定码的一方为发起方，冲突数据默认以发起方为准。
@@ -371,6 +383,32 @@ async def _(msg: Bot.MessageSession):
         await msg.finish(I18NContext("core.message.bind.channel.unknown"))
     await msg.session_info.refresh_info()
     await msg.finish(I18NContext("core.message.bind.channel.reset.success", channel=channel_id))
+
+
+@b.command(
+    "channel priority set <priority> {{I18N:core.help.bind.channel.priority.set}}",
+    required_admin=True,
+)
+async def _set_channel_priority(msg: Bot.MessageSession, priority: int):
+    if not msg.session_info.target_union_id:
+        await msg.finish(I18NContext("core.message.bind.channel.unknown"))
+
+    if not PUSH_PRIORITY_MIN <= priority <= PUSH_PRIORITY_MAX:
+        await msg.finish(I18NContext("core.message.bind.channel.priority.invalid"))
+
+    if not await TargetUnionBind.set_push_priority(msg.session_info.target_id, priority):
+        await msg.finish(I18NContext("core.message.bind.channel.unknown"))
+    await msg.finish(I18NContext("core.message.bind.channel.priority.set.success", priority=priority))
+
+
+@b.command("channel priority reset {{I18N:core.help.bind.channel.priority.reset}}", required_admin=True)
+async def _reset_channel_priority(msg: Bot.MessageSession):
+    if not msg.session_info.target_union_id:
+        await msg.finish(I18NContext("core.message.bind.channel.unknown"))
+
+    if not await TargetUnionBind.set_push_priority(msg.session_info.target_id, 0):
+        await msg.finish(I18NContext("core.message.bind.channel.unknown"))
+    await msg.finish(I18NContext("core.message.bind.channel.priority.reset.success"))
 
 
 async def _start_handshake(msg: Bot.MessageSession) -> None:
@@ -561,8 +599,8 @@ async def _run_channel_handshake(entry: dict, initiator: Bot.MessageSession, res
     responder_id = responder.session_info.target_id
     await merged.link_peer_bots(
         {
-            initiator_id: {responder_id: entry.get("responder_bot_id")},
-            responder_id: {initiator_id: entry.get("initiator_bot_id")},
+            initiator_id: {responder_id: str(entry.get("responder_bot_id") or "")},
+            responder_id: {initiator_id: str(entry.get("initiator_bot_id") or "")},
         }
     )
 

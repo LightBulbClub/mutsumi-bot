@@ -1,40 +1,32 @@
 """平台成员管理操作的目标身份单元测试。"""
 
-from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
-import bots.onebot.bot as onebot_bot_module
 import bots.onebot.context as onebot_context
 from core.builtins.message.chain import MessageChain
 from core.builtins.session.info import SessionInfo
 from core.tester import Tester, func_case
 
 
-async def _test_onebot_missing_optional_ids_keep_none():
-    assigned = SimpleNamespace()
-    assign = AsyncMock(return_value=assigned)
-    process = AsyncMock()
-    event = SimpleNamespace(
-        message="~ping",
-        detail_type="group",
-        group_id=123,
-        user_id=222,
-        self_id=999,
-        message_id=456,
-        sender={"nickname": "member"},
+async def _test_onebot_native_permission_queries_requested_member():
+    session = SessionInfo(
+        target_id="QQ|Group|123",
+        target_from="QQ|Group",
+        sender_id="QQ|111",
+        sender_from="QQ",
+        client_name="QQ",
+        session_id="onebot-native-permission",
     )
-    with (
-        patch.object(onebot_bot_module, "qq_account", None),
-        patch.object(onebot_bot_module, "mention_required", False),
-        patch.object(onebot_bot_module, "to_message_chain", new=AsyncMock(return_value=MessageChain.assign("~ping"))),
-        patch.object(onebot_bot_module.SessionInfo, "assign", new=assign),
-        patch.object(onebot_bot_module.Bot, "process_message", new=process),
-    ):
-        await onebot_bot_module.message_handler(event)
+    call_action = AsyncMock(return_value={"role": "admin"})
+    with patch.object(onebot_context.aiocqhttp_bot, "call_action", new=call_action):
+        target_is_admin = await onebot_context.OneBotContextManager.check_native_permission(session, "QQ|222")
+        call_action.reset_mock()
+        call_action.return_value = {"role": "member"}
+        target_is_member = await onebot_context.OneBotContextManager.check_native_permission(session, "QQ|222")
     return (
-        assign.await_args.kwargs["reply_id"] is None
-        and assign.await_args.kwargs["bot_id"] is None
-        and process.await_args.args == (assigned, event)
+        target_is_admin is True
+        and target_is_member is False
+        and {"group_id": 123, "user_id": 222}.items() <= call_action.await_args.kwargs.items()
     )
 
 
@@ -70,6 +62,9 @@ async def _test_onebot_private_list_failure_returns_empty():
 @func_case
 async def test_platform_management(tester: Tester):
     """平台管理操作必须作用于显式指定的成员。"""
-    await tester.test(_test_onebot_missing_optional_ids_keep_none, "OneBot 缺失引用和机器人 ID 时保留空值")
+    await tester.test(
+        _test_onebot_native_permission_queries_requested_member,
+        "OneBot 原生权限查询指定成员",
+    )
     await tester.test(_test_onebot_private_list_failure_returns_empty, "OneBot 好友列表查询失败返回空消息 ID")
     return tester

@@ -20,8 +20,8 @@
 from __future__ import print_function
 
 import struct
-from datetime import date
 from pathlib import Path
+from typing import Any
 
 from Crypto.Cipher import AES
 from Crypto.Hash import SHA256, HMAC
@@ -30,10 +30,11 @@ from Crypto.Util.number import bytes_to_long
 from Crypto.Util.strxor import strxor
 
 from core.utils.func import is_int
+from core.utils.timezone import core_today
 
 
 class MkeyGenerator:
-    __props = {
+    __props: dict[str, dict[str, Any]] = {
         "RVL": {
             "traits": ["big-endian"],
             "algorithms": ["v0"],
@@ -364,7 +365,7 @@ class MkeyGenerator:
         if algorithm == "v4" and not aux:
             raise ValueError("v4 attempted, but no auxiliary string (device ID required).")
 
-        if algorithm == "v4" and len(aux) != 16:
+        if algorithm == "v4" and len(aux or "") != 16:
             raise ValueError("v4 attempted, but auxiliary string (device ID) of invalid length.")
 
         if algorithm == "v4":
@@ -389,7 +390,7 @@ class MkeyGenerator:
         if algorithm == "v4":
             inbuf += struct.pack(">I", 1)
 
-            device_id = struct.pack("<Q", int(aux, 16))
+            device_id = struct.pack("<Q", int(aux or "", 16))
             mkey_hmac_seed = device_id + mkey_hmac_key
 
             if self._dbg:
@@ -433,10 +434,10 @@ class MkeyGenerator:
         if not is_int(inquiry):
             raise ValueError("Inquiry string must represent a decimal number.")
 
-        if not month:
-            month = date.today().month
-        if not day:
-            day = date.today().day
+        if not month or not day:
+            today = core_today()
+            month = month or today.month
+            day = day or today.day
 
         if month < 1 or month > 12:
             raise ValueError("Month must be between 1 and 12.")

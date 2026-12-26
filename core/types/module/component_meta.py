@@ -26,9 +26,11 @@ class CommandMeta(ModuleMeta):
     required_admin: bool = False
     required_superuser: bool = False
     required_base_superuser: bool = False
+    available_without_enable: bool = False
     available_for: list = field(default=["*"], converter=convert_list)
     exclude_from: list = field(default=[], converter=convert_list)
     load: bool = True
+    parallel: bool = False
     priority: int = 1
 
 
@@ -48,7 +50,7 @@ class RegexMeta(ModuleMeta):
     logging: bool = True
     show_typing: bool = True
     text_only: bool = True
-    element_filter: tuple[MessageElement, ...] | None = None
+    element_filter: tuple[type[MessageElement], ...] | None = None
     trigger_once_startup: bool = False
     skip_long_message_confirm: bool = False
     # 注册期编译好的模式，避免每条消息都去 re 模块的全局缓存里查一次

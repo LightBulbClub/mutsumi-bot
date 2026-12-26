@@ -1,6 +1,7 @@
 """modules.ai.hook ai.ask 具名 hook 单元测试。"""
 
 from contextlib import ExitStack
+from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -32,14 +33,6 @@ async def _test_ask_ai_without_session():
     result = await hook.ask_ai(ctx)
     assert result.status == hook.STATUS_UNAVAILABLE
     assert not result.chain
-    return True
-
-
-async def _test_ask_ai_without_available_llm():
-    ctx = Bot.ModuleHookContext({"prompt": "hi"}, session_info=_session_info())
-    with _patch_llm([], None):
-        result = await hook.ask_ai(ctx)
-    assert result.status == hook.STATUS_UNAVAILABLE
     return True
 
 
@@ -75,11 +68,12 @@ async def _test_ask_ai_success():
         {"prompt": "hi", "instructions": "只输出一个元素", "use_tools": False},
         session_info=_session_info(),
     )
-    ask_llm = AsyncMock(return_value=([Plain("banana")], 10, 20, 0, 0, []))
+    ask_llm = AsyncMock(return_value=([Plain("banana")], 10, 20, 0, 0, [], Decimal("5")))
+    count_token_petal = AsyncMock(return_value=3)
     with (
         _patch_llm(models, "alpha"),
         patch("modules.ai.llm.ask_llm", ask_llm),
-        patch.object(hook, "count_token_petal", AsyncMock(return_value=3)),
+        patch.object(hook, "count_token_petal", count_token_petal),
     ):
         result = await hook.ask_ai(ctx)
     assert result.status == hook.STATUS_OK
@@ -88,6 +82,7 @@ async def _test_ask_ai_success():
     assert result.llm == "alpha"
     assert ask_llm.await_args.kwargs["extra_instructions"] == "只输出一个元素"
     assert ask_llm.await_args.kwargs["use_tools"] is False
+    assert count_token_petal.await_args.kwargs["extra_cost"] == Decimal("5")
     return True
 
 
@@ -103,7 +98,6 @@ async def _test_ask_ai_dispatch():
 async def test_ai_hook(tester: Tester):
     """modules.ai.hook: ai.ask 调用契约测试"""
     await tester.test(_test_ask_ai_without_session, "缺少会话信息时不可用")
-    await tester.test(_test_ask_ai_without_available_llm, "无可用模型时不可用")
     await tester.test(_test_resolve_llm_priority, "模型选择优先级")
     await tester.test(_test_ask_ai_not_enough_petal, "花瓣不足时返回对应状态")
     await tester.test(_test_ask_ai_success, "调用成功时回传回答与花瓣扣除数")

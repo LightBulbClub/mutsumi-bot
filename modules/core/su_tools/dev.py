@@ -30,7 +30,7 @@ db = module("database", alias="db", required_superuser=True, base=True, doc=True
 async def _(msg: Bot.MessageSession):
     models_path = ["core.database.models"] + fetch_module_db()
     table_lst = sorted(get_model_names(models_path))
-    await msg.finish([I18NContext("core.message.database.list")] + table_lst)
+    await msg.finish([I18NContext("core.message.database.list"), *[Plain(name) for name in table_lst]])
 
 
 @db.command("field <model> [--legacy] {{I18N:core.help.database.field}}")
@@ -46,7 +46,7 @@ async def _(msg: Bot.MessageSession, model: str, legacy: bool = False):
 
     if not legacy and msg.session_info.support_image:
         table = ImageTable(data=data, headers=headers, session_info=msg.session_info, disable_joke=True)
-        imgs = await image_table_render(table)
+        imgs = await image_table_render(table, dark_mode=msg.session_info.dark_mode)
     else:
         imgs = None
 
@@ -73,18 +73,18 @@ async def _(msg: Bot.MessageSession, sql: str, page: str | None = None, legacy: 
 
             total_pages = (len(data) + DBDATA_PER_PAGE - 1) // DBDATA_PER_PAGE
 
-            page = max(min(int(page), total_pages), 1) if page and is_int(page) else 1
-            start_index = (page - 1) * DBDATA_PER_PAGE
-            end_index = page * DBDATA_PER_PAGE
+            page_num = max(min(int(page), total_pages), 1) if page and is_int(page) else 1
+            start_index = (page_num - 1) * DBDATA_PER_PAGE
+            end_index = page_num * DBDATA_PER_PAGE
             page_data = data[start_index:end_index]
 
             footer = I18NContext(
-                "core.message.database.pages", page=page, total_pages=total_pages, data_count=len(data)
+                "core.message.database.pages", page=page_num, total_pages=total_pages, data_count=len(data)
             )
 
             if not legacy and msg.session_info.support_image:
                 table = ImageTable(data=page_data, headers=headers, session_info=msg.session_info, disable_joke=True)
-                imgs = await image_table_render(table)
+                imgs = await image_table_render(table, dark_mode=msg.session_info.dark_mode)
             else:
                 imgs = None
 

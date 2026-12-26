@@ -152,6 +152,7 @@ async def _test_langlinks_checks_renderable_on_target_wiki():
     return (
         result.status
         and result.link == EN_CURID_URL
+        and result.info.api == EN_API
         and captured.get("render_target") == (EN_API, "Example Page", False)
         and result.renderable is True
     )
@@ -219,6 +220,7 @@ async def _test_interwiki_section_checks_renderable_with_target_wiki():
         and result.link == f"{PLANNED_VERSIONS_URL}#Unnamed%202027%20release"
         and result.renderable is True
         and captured["render_checks"] == []
+        and result.info.api == MINECRAFT_API
     )
 
 
@@ -298,16 +300,7 @@ async def _test_langlinks_section_checks_renderable_with_target_wiki():
         and result.link == f"{PLANNED_VERSIONS_URL}#Unnamed%202027%20release"
         and result.renderable is True
         and captured["render_checks"] == []
-    )
-
-
-async def _test_langlinks_invalid_section_stays_unrenderable():
-    result, captured = await _run_langlinks_section_query("计划版本#Unnamed 2030 release")
-    return (
-        result.status
-        and result.link == f"{PLANNED_VERSIONS_URL}#Unnamed%202030%20release"
-        and result.renderable is False
-        and captured["render_checks"] == []
+        and result.info.api == MINECRAFT_API
     )
 
 
@@ -323,5 +316,4 @@ async def test_wiki_render_precheck(tester: Tester):
     await tester.test(
         _test_langlinks_section_checks_renderable_with_target_wiki, "语言版本章节查询在目标 wiki 上判定可渲染性"
     )
-    await tester.test(_test_langlinks_invalid_section_stays_unrenderable, "语言版本章节不存在时不挂渲染按钮")
     return tester

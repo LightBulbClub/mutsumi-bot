@@ -37,6 +37,7 @@ _图源 [秋月雪乃杏](https://space.bilibili.com/6851743)_
 - [ ] Telegram
 - [ ] KOOK（开黑啦）
 - [ ] Matrix
+- [X] Satori（Beta）
 
 
 #### QQ第三方协议

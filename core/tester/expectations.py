@@ -1,8 +1,8 @@
 from __future__ import annotations
 
-import asyncio
+import inspect
 import re
-from typing import Callable
+from typing import Callable, cast
 
 from core.builtins.message.chain import MessageChain
 from core.builtins.session.info import SessionInfo
@@ -17,7 +17,7 @@ def _searchable_texts(result: dict) -> tuple[str, ...]:
 
 
 class Expectation:
-    """所有期望匹配器的基类。"""
+    """所有断言器的基类。"""
 
     async def match(self, result: dict) -> bool:
         raise NotImplementedError
@@ -38,9 +38,9 @@ class Expectation:
 
 class All(Expectation):
     """
-    满足所有期望匹配器。
+    满足所有断言器。
 
-    :param expects: 期望匹配器
+    :param expects: 断言器
     """
 
     def __init__(self, *expects: Expectation):
@@ -58,9 +58,9 @@ class All(Expectation):
 
 class Any(Expectation):
     """
-    满足任意期望匹配器。
+    满足任意断言器。
 
-    :param expects: 期望匹配器
+    :param expects: 断言器
     """
 
     def __init__(self, *expects: Expectation):
@@ -78,9 +78,9 @@ class Any(Expectation):
 
 class Not(Expectation):
     """
-    不允许满足某一期望匹配器。
+    不允许满足某一断言器。
 
-    :param expect: 期望匹配器
+    :param expect: 断言器
     """
 
     def __init__(self, expect: Expectation):
@@ -302,7 +302,7 @@ class Exist(Expectation):
         for e in output:
             if isinstance(e, self.element):
                 if self.func:
-                    if asyncio.iscoroutinefunction(self.func):
+                    if inspect.iscoroutinefunction(self.func):
                         if not await self.func(e):
                             return False
                     else:
@@ -314,7 +314,7 @@ class Exist(Expectation):
     def __str__(self):
         parts = [f"{self.element.__name__}"]
         if self.func is not None:
-            parts.append(f"func={self.func.__name__}")
+            parts.append(f"func={getattr(self.func, '__name__', type(self.func).__name__)}")
         return f"Exist({', '.join(parts)})"
 
 
@@ -370,8 +370,9 @@ class InOrder(Expectation):
         consecutive: bool = False,
     ):
         if len(elements) == 1 and isinstance(elements[0], (list, tuple)):
-            elements = tuple(elements[0])
-        self.elements = tuple(elements)
+            self.elements: tuple[type[MultimediaElement], ...] = tuple(elements[0])
+        else:
+            self.elements = cast(tuple[type[MultimediaElement], ...], tuple(elements))
         self.consecutive = consecutive
 
     async def match(self, result):
@@ -417,8 +418,9 @@ class StructureEqual(Expectation):
         self, *elements: type[MultimediaElement] | list[type[MultimediaElement]] | tuple[type[MultimediaElement], ...]
     ):
         if len(elements) == 1 and isinstance(elements[0], (list, tuple)):
-            elements = tuple(elements[0])
-        self.elements = tuple(elements)
+            self.elements: tuple[type[MultimediaElement], ...] = tuple(elements[0])
+        else:
+            self.elements = cast(tuple[type[MultimediaElement], ...], tuple(elements))
 
     async def match(self, result):
         output = result.get("output") or []
@@ -474,25 +476,6 @@ class Raise(Expectation):
                 self.case_sensitive
             })"
         return f"Raise({self.exc_type.__name__})"
-
-
-class Predicate(Expectation):
-    """
-    自定义期望匹配器。
-
-    :param func: 自定义函数
-    """
-
-    def __init__(self, func: Callable):
-        self.func = func
-
-    async def match(self, result):
-        if asyncio.iscoroutinefunction(self.func):
-            return bool(await self.func(result))
-        return bool(self.func(result))
-
-    def __str__(self):
-        return f"Predicate({self.func.__name__})"
 
 
 class AnyOutput(Expectation):
@@ -643,3 +626,22 @@ class ActionContains(Expectation):
 
     def __str__(self):
         return f"ActionContains({self.text!r}, case_sensitive={self.case_sensitive})"
+
+
+class Predicate(Expectation):
+    """
+    自定义断言器。
+
+    :param func: 自定义函数
+    """
+
+    def __init__(self, func: Callable):
+        self.func = func
+
+    async def match(self, result):
+        if inspect.iscoroutinefunction(self.func):
+            return bool(await self.func(result))
+        return bool(self.func(result))
+
+    def __str__(self):
+        return f"Predicate({getattr(self.func, '__name__', type(self.func).__name__)})"

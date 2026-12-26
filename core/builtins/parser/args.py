@@ -1,13 +1,25 @@
 """参数解析模块 - 定义命令参数的模式和匹配结果。"""
 
-import itertools
 import re
 import traceback
+
+from collections.abc import Sequence
+from typing import cast
 
 from core.constants.exceptions import InvalidTemplatePattern, InvalidCommandFormatError
 
 # 最大嵌套深度限制 - 防止无限递归
 MAX_NEST_DEPTH = 10
+
+
+class CommandToken(str):
+    # 保留 token 之间的原始空白，末尾值参数才能还原换行
+    gap: str
+
+    def __new__(cls, value: str, gap: str = " "):
+        token = super().__new__(cls, value)
+        token.gap = gap
+        return token
 
 
 class ArgumentPattern:
@@ -45,13 +57,13 @@ class DescPattern:
 class Template:
     """命令模板类 - 定义一个命令的完整参数结构。
 
-    :param args: 参数模式列表，可包含 ArgumentPattern、OptionalPattern、DescPattern
+    :param args: 参数模式列表，可包含 ArgumentPattern、OptionalPattern、ChoicePattern、DescPattern
     :param priority: 优先级（用于多个模板匹配时的选择，数值越大优先级越高）
     """
 
     def __init__(
         self,
-        args: "list[ArgumentPattern | OptionalPattern | DescPattern]",
+        args: "list[ArgumentPattern | OptionalPattern | ChoicePattern | DescPattern]",
         priority: int = 1,
     ):
         self.args_ = args
@@ -77,12 +89,30 @@ class OptionalPattern:
     :param args: 该选项下的模板列表（支持多个可选变体）
     """
 
-    def __init__(self, flag: str, args: list[Template]):
+    def __init__(self, flag: str | None, args: list[Template]):
         self.flag = flag
         self.args = args
 
     def __str__(self):
         return f'OptionalPattern("{self.flag}", {self.args})'
+
+    def __repr__(self):
+        return self.__str__()
+
+
+class ChoicePattern:
+    """选择模式类 - 表示一组互斥的字面量选项。
+
+    :param options: 可选的字面量选项
+    :param optional: 是否允许整体省略
+    """
+
+    def __init__(self, options: list[str], optional: bool = False):
+        self.options = options
+        self.optional = optional
+
+    def __str__(self):
+        return f"ChoicePattern({self.options}, optional={self.optional})"
 
     def __repr__(self):
         return self.__str__()
@@ -107,10 +137,11 @@ class Optional:
 
 
 class MatchedResult:
-    def __init__(self, args: dict, original_template, priority: int = 1):
+    def __init__(self, args: dict, original_template, priority: int = 1, choices: list[str] | None = None):
         self.args = args
         self.original_template = original_template
         self.priority = priority
+        self.choices = choices or []
 
     def __str__(self):
         return f"MatchedResult({self.args}, {self.priority})"
@@ -119,29 +150,16 @@ class MatchedResult:
         return self.__str__()
 
 
-def split_multi_arguments(lst: list[str]) -> list[str]:
-    """分割包含多个选项的参数字符串。
-
-    :param lst: 包含参数字符串的列表，字符串中可能包含 (option1|option2) 形式的选择组
-    :return: 展开后的参数列表，每个变体为一个独立的字符串
-    """
-    patn = re.compile(r"\((.*?)\)")
-    new_lst = []
-
-    for item in lst:
-        parts = patn.split(item)
-
-        choices = []
-        for i, part in enumerate(parts):
-            if i % 2 != 0:
-                choices.append(part.split("|"))
-            else:
-                choices.append([part])
-
-        for combination in itertools.product(*choices):
-            new_lst.append("".join(combination))
-
-    return list(set(new_lst))
+def _parse_choice_options(content: str, source: str) -> list[str]:
+    options = [option.strip() for option in content.split("|")]
+    if any(not option for option in options):
+        raise InvalidTemplatePattern(f"Empty choice alternative: {source}")
+    for option in options:
+        if any(char.isspace() for char in option) or any(char in option for char in "<>[]{}()|"):
+            raise InvalidTemplatePattern(f"Choice alternative must be a single literal token: {source}")
+    if len({option.casefold() for option in options}) != len(options):
+        raise InvalidTemplatePattern(f"Duplicate choice alternative: {source}")
+    return options
 
 
 def parse_template(argv: list[str], depth: int = 0) -> list[Template]:
@@ -157,16 +175,7 @@ def parse_template(argv: list[str], depth: int = 0) -> list[Template]:
         raise InvalidTemplatePattern("Template nesting too deep")
 
     templates = []
-    argv_ = []
-
-    for a in argv:
-        if isinstance(a, str):
-            a = a.strip()
-            if not a:
-                continue
-            spl = split_multi_arguments([a])
-            for split in spl:
-                argv_.append(split)
+    argv_ = [a.strip() for a in argv if isinstance(a, str) and a.strip()]
 
     try:
         for a in argv_:
@@ -176,8 +185,10 @@ def parse_template(argv: list[str], depth: int = 0) -> list[Template]:
             template = Template([])
 
             # (\[.*?]) - 可选参数块 [...]
+            # (\(.*?\)) - 必选其一的选择块 (...)
+            # (<.*?>) - 参数块 <...>
             # (\{.*}) - 描述块 {...}
-            patterns = list(filter(None, re.split(r"(\[.*?])|(<.*?>)|(\{.*})| ", a)))
+            patterns = list(filter(None, re.split(r"(\(.*?\))|(\[.*?])|(<.*?>)|(\{.*})| ", a)))
 
             arg_names: set[str] = set()
 
@@ -199,6 +210,21 @@ def parse_template(argv: list[str], depth: int = 0) -> list[Template]:
                     inner = strip_pattern[1:-1].strip()
                     if not inner:
                         raise InvalidTemplatePattern("Empty optional block [] not allowed")
+
+                    if "|" in inner and not inner.startswith(("-", "<")):
+                        if last_type == "desc":
+                            raise InvalidTemplatePattern(f"Optional cannot follow description: {p}")
+                        if last_type == "optional_no_flag":
+                            raise InvalidTemplatePattern(f"Two no-flag optional arguments not allowed: {p}")
+
+                        options = _parse_choice_options(inner, p)
+                        for option in options:
+                            if option in arg_names:
+                                raise InvalidTemplatePattern(f'Duplicate argument: "{option}"')
+                            arg_names.add(option)
+                        template.args.append(ChoicePattern(options, optional=True))
+                        last_type = "optional_no_flag"
+                        continue
 
                     optional_patterns = inner.split(" ")
                     flag = None
@@ -242,6 +268,21 @@ def parse_template(argv: list[str], depth: int = 0) -> list[Template]:
                     )
                     last_type = "optional" if flag else "optional_no_flag"
 
+                elif strip_pattern.startswith("("):
+                    if not strip_pattern.endswith(")"):
+                        raise InvalidTemplatePattern(f"Broken choice block: {p}")
+
+                    if last_type == "desc":
+                        raise InvalidTemplatePattern(f"Choice cannot follow description: {p}")
+
+                    options = _parse_choice_options(strip_pattern[1:-1].strip(), p)
+                    for option in options:
+                        if option in arg_names:
+                            raise InvalidTemplatePattern(f'Duplicate argument: "{option}"')
+                        arg_names.add(option)
+                    template.args.append(ChoicePattern(options))
+                    last_type = "argument"
+
                 elif strip_pattern.startswith("{"):
                     if not strip_pattern.endswith("}"):
                         raise InvalidTemplatePattern(f"Broken description block: {p}")
@@ -258,6 +299,11 @@ def parse_template(argv: list[str], depth: int = 0) -> list[Template]:
                     last_type = "desc"
 
                 else:
+                    if strip_pattern.startswith("(") or strip_pattern.endswith(")"):
+                        raise InvalidTemplatePattern(f"Broken choice block: {p}")
+                    if "|" in strip_pattern:
+                        raise InvalidTemplatePattern(f"Choice alternatives must be wrapped in () or []: {p}")
+
                     if strip_pattern.startswith("<"):
                         if not strip_pattern.endswith(">"):
                             raise InvalidTemplatePattern(f"Broken argument block: {p}")
@@ -314,6 +360,9 @@ def templates_to_str(templates: list[Template], with_desc=False, simplify=True) 
         for arg in template.args:
             if isinstance(arg, ArgumentPattern):
                 sub_arg_text.append(arg.name)
+            elif isinstance(arg, ChoicePattern):
+                body = "|".join(arg.options)
+                sub_arg_text.append(f"[{body}]" if arg.optional else f"({body})")
             elif isinstance(arg, OptionalPattern):
                 t = "["
                 if arg.flag:
@@ -354,11 +403,11 @@ def templates_to_str(templates: list[Template], with_desc=False, simplify=True) 
 OPTION_TERMINATOR = "--"
 
 
-def _split_option_terminator(argv: list[str]) -> tuple[list[str], list[str]]:
+def _split_option_terminator(argv: Sequence[str]) -> tuple[list[str], list[str]]:
     if OPTION_TERMINATOR in argv:
         index = argv.index(OPTION_TERMINATOR)
-        return argv[:index], argv[index + 1 :]
-    return argv[:], []
+        return list(argv[:index]), list(argv[index + 1 :])
+    return list(argv), []
 
 
 def _find_option(argv: list[str], flag: str, allow_inline: bool = True) -> tuple[int, str | None] | None:
@@ -376,7 +425,18 @@ def _find_option(argv: list[str], flag: str, allow_inline: bool = True) -> tuple
     return None
 
 
-def parse_argv(argv: list[str], templates: list["Template"]) -> MatchedResult:
+def _join_tokens(tokens: list[str], leading_gap: bool = False) -> str:
+    if not tokens:
+        return ""
+    parts = [getattr(tokens[0], "gap", " ") or " "] if leading_gap else []
+    parts.append(str(tokens[0]))
+    for token in tokens[1:]:
+        parts.append(getattr(token, "gap", " "))
+        parts.append(str(token))
+    return "".join(parts)
+
+
+def parse_argv(argv: Sequence[str], templates: list["Template"]) -> MatchedResult:
     """根据给定的模板列表解析命令行参数。
 
     :param argv: 命令行参数列表（不包括命令名本身）
@@ -397,6 +457,8 @@ def parse_argv(argv: list[str], templates: list["Template"]) -> MatchedResult:
             parsed_argv = {}
             original_template = template
             afters = []
+            missed = False
+            choices = []
 
             args = [x for x in template.args if not isinstance(x, DescPattern)]
             if not args:
@@ -434,10 +496,22 @@ def parse_argv(argv: list[str], templates: list["Template"]) -> MatchedResult:
             argv_copy = argv_copy + operand_argv
 
             for a in args:
+                if isinstance(a, ChoicePattern):
+                    token = str(argv_copy[0]).casefold() if argv_copy else None
+                    chosen = next((option for option in a.options if option.casefold() == token), None)
+                    if chosen is not None:
+                        parsed_argv[chosen] = True
+                        choices.append(chosen)
+                        del argv_copy[0]
+                    elif not a.optional:
+                        missed = True
+                        break
+                    continue
+
                 if isinstance(a, ArgumentPattern):
                     if a.name.startswith("<"):
                         if len(argv_copy) > 0:
-                            parsed_argv[a.name] = Argument(argv_copy[0])
+                            parsed_argv[a.name] = Argument(str(argv_copy[0]))
                             del argv_copy[0]
                         else:
                             parsed_argv[a.name] = False
@@ -455,6 +529,9 @@ def parse_argv(argv: list[str], templates: list["Template"]) -> MatchedResult:
                             # 如果标志存在，从参数列表中移除它
                             del argv_copy[found[0]]
 
+            if missed:
+                continue
+
             if argv_copy:
                 if afters:
                     # 有可变长参数或无标志可选参数需要处理
@@ -467,19 +544,19 @@ def parse_argv(argv: list[str], templates: list["Template"]) -> MatchedResult:
                                     if len(argv_copy) > 0:
                                         # 检查是否是最后一个参数
                                         if len(afters) == ai and len(arg.args) == subi:
-                                            # 最后的参数，消耗所有剩余的参数（用空格连接）
-                                            parsed_argv[sub_args.name] = Argument(" ".join(argv_copy))
+                                            # 最后的参数，消耗所有剩余的参数
+                                            parsed_argv[sub_args.name] = Argument(_join_tokens(argv_copy))
                                             argv_copy.clear()
                                         else:
                                             # 非最后参数，只消耗一个参数
-                                            parsed_argv[sub_args.name] = Argument(argv_copy[0])
+                                            parsed_argv[sub_args.name] = Argument(str(argv_copy[0]))
                                             del argv_copy[0]
                                     else:
                                         parsed_argv[sub_args.name] = False
 
                                 elif sub_args.name == "...":
                                     # 消耗所有剩余参数，每个参数包装为 Argument 对象
-                                    parsed_argv[sub_args.name] = [Argument(x) for x in argv_copy]
+                                    parsed_argv[sub_args.name] = [Argument(str(x)) for x in argv_copy]
                                     del argv_copy[:]
 
                                 else:
@@ -497,16 +574,17 @@ def parse_argv(argv: list[str], templates: list["Template"]) -> MatchedResult:
                         # 检查最后一个参数是否是值参数（< > 格式）
                         if isinstance(template_arguments[-1], ArgumentPattern):
                             if template_arguments[-1].name.startswith("<"):
-                                # 最后一个参数是值参数，将剩余参数追加到它（用空格连接）
+                                # 最后一个参数是值参数，将剩余参数按原始空白追加到它
                                 argv_keys = list(parsed_argv.keys())
-                                parsed_argv[argv_keys[argv_keys.index(template_arguments[-1].name)]].value += (
-                                    " " + " ".join(argv_copy)
+                                last_value = cast(
+                                    Argument, parsed_argv[argv_keys[argv_keys.index(template_arguments[-1].name)]]
                                 )
+                                last_value.value += _join_tokens(argv_copy, leading_gap=True)
                                 # 剩余 token 已并入上一个值参数，清空以避免重复处理
                                 argv_copy.clear()
 
             # 将成功构建的匹配添加到结果列表
-            matched_result.append(MatchedResult(parsed_argv, original_template, template.priority))
+            matched_result.append(MatchedResult(parsed_argv, original_template, template.priority, choices))
         except TypeError:
             traceback.print_exc()
             continue

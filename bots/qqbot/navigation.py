@@ -54,7 +54,7 @@ PANEL_COMMANDS = (
     ("dice", "掷一个骰子"),
     ("wordle", "开始 Wordle 游戏"),
     ("emojimix", "合成两个 Emoji"),
-    ("wa", "使用 Wolfram Alpha 查询"),
+    ("phigros", "使用 Phigros 功能"),
     ("hitokoto", "获取随机一言"),
 )
 
@@ -74,7 +74,7 @@ def build_navigation() -> tuple[Menu, tuple[Panel, ...]]:
     )
     panels = tuple(
         Panel(
-            f"akari-static-{scope}" + (f"-{group_key}" if group_key else ""),
+            f"akari-static-{scope}-{group_key}",
             scope=scope,
             items=[Panel.command(command, desc=description) for command, description in commands],
         )

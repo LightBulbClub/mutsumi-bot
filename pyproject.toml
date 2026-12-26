@@ -22,21 +22,21 @@ classifiers = [
 ]
 dependencies = [
     # akari-bot-service
-    "akari-bot-i18n==0.2.1",
-    "akari-bot-webrender==0.6.2",
-    "akari-bot-webui==0.4.5",
+    "akari-bot-i18n==0.2.2",
+    "akari-bot-webrender==0.7.4",
+    "akari-bot-webui==0.6.5",
     # lib
     "coverage>=7.9.1,<8.0.0",
     "cryptography>=50.0.0,<50.1.0",
-    "deprecated>=1.2.18,<2.0.0",
+    "deprecated>=3.0.1,<3.1.0",
     "pre-commit>=4.0.0,<5.0.0",
-    "pycryptodome>=3.18.0,<4.0.0",
+    "pycryptodome>=4.8.0,<4.9.0",
     "python-dotenv>=1.2.1,<2.0.0",
     "python-multipart>=0.0.22,<1.0.0",
     "pywin32>=312,<313; platform_system == 'Windows'",
     # bots
     "aiocqhttp>=1.4.3,<2.0.0",
-    "aiogram==3.31.0",
+    "aiogram==3.34.0",
     "argon2-cffi>=25.0.0,<26.0.0",
     "fastapi>=0.120.0,<1.0.0",
     "ffmpy>=1.0.0,<2.0.0",
@@ -46,15 +46,16 @@ dependencies = [
     "py-cord>=2.7.2",
     "pyjwt[crypto]>=2.8.0,<3.0.0",
     "pyotp>=2.9.0,<3.0.0",
-    "qq-botpy-sdk==2.1.1",
+    "qq-botpy-sdk[webhook]==3.0.0",
+    "satori-python-client>=1.3.11",
     "slowapi>=0.1.9,<1.0.0",
     "urllib3>=2.6.3",
     "uvicorn[standard]>=0.38.0,<1.0.0",
     # core
-    "cattrs>=26.1.0,<26.2.0",
+    "cattrs>=26.2.1,<26.3.0",
     "filetype>=1.2.0,<2.0.0",
     "orjson>=3.10.9,<4.0.0",
-    "Pillow>=12.0.0,<13.0.0",
+    "Pillow>=13.0.0,<13.1.0",
     "rapidfuzz>=3.14.5",
     "tenacity>=9.0.0,<10.0.0",
     # core.config
@@ -63,7 +64,7 @@ dependencies = [
     "tortoise-orm[asyncmy]>=1.1.2,<1.2.0",
     # core.http
     "aiofile>=3.8.1,<4.0.0",
-    "attrs>=25.0.0,<26.0.0",
+    "attrs>=26.1.0",
     "httpx>=0.28.1,<1.0.0",
     "httpx-ws>=0.9.0,<1.0.0",
     "jinja2>=3.1.6,<4.0.0",
@@ -86,26 +87,27 @@ dependencies = [
     "anthropic>=1.5.0",
     "beautifulsoup4>=4.11.1,<5.0.0",
     "ddgs>=9.14.2",
-    "e2b-code-interpreter>=2.6.2",
+    "e2b-code-interpreter>=2.11.15",
     "emoji>=2.12.1,<3.0.0",
     "feedparser>=6.0.10,<7.0.0",
+    "google-genai>=2.33.0",
     "google-play-scraper>=1.2.2,<2.0.0",
     "gql>=4.0.0,<5.0.0",
-    "langconv @ git+https://github.com/Teahouse-Studios/langconv.py.git",
-    "mcstatus>=14.1.0,<14.2.0",
-    "numpy<2.5.3",
-    "openai>=3.6.0,<3.7.0",
+    "mcstatus>=15.0.1,<15.1.0",
+    "numpy<2.5.6",
+    "openai>=3.69.1,<3.70.0",
     "pandas>=3.0.0,<4.0.0",
     "pint>=0.25.0,<1.0.0",
     "python-whois>=0.9.0,<1.0.0",
     "qrcode>=8.2,<9.0.0",
     "pyyaml>=6.0.3",
-    "rdkit>=2026.3.1,<2026.4.0",
+    "rdkit>=2026.9.3,<2026.10.0",
     "simpleeval>=1.0.0,<2.0.0",
     "trafilatura>=2.0.0",
     "webcolors>=25.0.0,<26.0.0",
     "wikitextparser>=1.0.3",
     "wolframalpha>=5.0.0,<6.0.0",
+    "langconv==0.4.0",
     # uncategorized
 ]
 
@@ -123,9 +125,8 @@ dev = [
 ]
 
 [tool.pytest.ini_options]
-testpaths = ["tests"]
-asyncio_mode = "auto"
-asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests/unit"]
+markers = ["akari_timeout: 覆盖单个测试的超时秒数"]
 filterwarnings = ["ignore:cannot collect test class:pytest.PytestCollectionWarning"]
 
 [tool.ruff]
@@ -139,6 +140,13 @@ quote-style = "double"
 
 [tool.pyright]
 reportUndefinedVariable = "error"
+
+[tool.ty]
+[[tool.ty.overrides]]
+include = ["tests/**"]
+
+[tool.ty.overrides.rules]
+all = "ignore"
 
 [tool.uv]
 package = false

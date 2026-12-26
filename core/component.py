@@ -1,5 +1,5 @@
-import inspect
 import re
+import sys
 from pathlib import Path
 from typing import overload
 
@@ -9,7 +9,7 @@ from apscheduler.triggers.date import DateTrigger
 
 from core.builtins.parser.args import parse_template
 from core.builtins.types import MessageElement
-from core.config.decorator import _process_class
+from core.builtins.config.decorator import process_config_class
 from core.constants.exceptions import InvalidTemplatePattern
 from core.loader import ModulesManager
 from core.module_runtime import ModuleRuntimeManager, RuntimeResource
@@ -31,9 +31,11 @@ class Bind:
             required_admin: bool = False,
             required_superuser: bool = False,
             required_base_superuser: bool = False,
+            available_without_enable: bool = False,
             available_for: str | list | tuple = "*",
             exclude_from: str | list | tuple = "",
             load: bool = True,
+            parallel: bool = False,
             priority: int = 1,
         ):
             """绑定模块命令。
@@ -44,23 +46,24 @@ class Bind:
             :param required_admin: 此命令是否需要场景管理员权限。
             :param required_superuser: 此命令是否仅超级用户可执行。
             :param required_base_superuser: 此命令是否仅基础超级用户可执行。
+            :param available_without_enable: 场景未启用所属模块时此命令仍可执行。
             :param available_for: 此命令支持的平台列表。
             :param exclude_from: 此命令排除的平台列表。
             :param load: 是否加载此命令。
             :param priority: 匹配优先级，数值越大优先级越高。
+            :param parallel: 此命令不参与执行锁，可与其他命令并行执行。
             """
 
             def decorator(function):
-                nonlocal command_template
+                templates: list[str] = []
                 if isinstance(command_template, str):
-                    command_template = [command_template]
-                if command_templates:
-                    command_template += command_templates
-                if not command_template:
-                    command_template = []
+                    templates.append(command_template)
+                elif isinstance(command_template, (list, tuple)):
+                    templates.extend(command_template)
+                templates.extend(command_templates)
 
                 try:
-                    command_template = parse_template(command_template)
+                    parsed_templates = parse_template(templates)
                 except InvalidTemplatePattern:
                     return
 
@@ -68,13 +71,15 @@ class Bind:
                     self.module_name,
                     CommandMeta(
                         function=function,
-                        command_template=command_template,
+                        command_template=parsed_templates,
                         options_desc=options_desc,
                         required_admin=required_admin,
                         required_superuser=required_superuser,
                         required_base_superuser=required_base_superuser,
+                        available_without_enable=available_without_enable,
                         available_for=available_for,
                         exclude_from=exclude_from,
+                        parallel=parallel,
                         load=load,
                         priority=priority,
                     ),
@@ -98,7 +103,7 @@ class Bind:
             logging: bool = True,
             show_typing: bool = True,
             text_only: bool = True,
-            element_filter: tuple[MessageElement, ...] | None = None,
+            element_filter: tuple[type[MessageElement], ...] | None = None,
             trigger_once_startup: bool = False,
             skip_long_message_confirm: bool = False,
         ):
@@ -121,7 +126,7 @@ class Bind:
                         logging=logging,
                         show_typing=show_typing,
                         text_only=text_only,
-                        element_filter=element_filter or [],
+                        element_filter=element_filter,
                         trigger_once_startup=trigger_once_startup,
                         skip_long_message_confirm=skip_long_message_confirm,
                     ),
@@ -293,6 +298,7 @@ class Bind:
             available_for: str | list | tuple = "*",
             exclude_from: str | list | tuple = "",
             load: bool = True,
+            parallel: bool = False,
             priority: int = 1,
         ): ...
 
@@ -311,7 +317,7 @@ class Bind:
             load: bool = True,
             show_typing: bool = True,
             logging: bool = True,
-            element_filter: tuple[MessageElement, ...] | None = None,
+            element_filter: tuple[type[MessageElement], ...] | None = None,
         ): ...
 
         @overload
@@ -335,7 +341,7 @@ class Bind:
             """声明模块的配置模板。
 
             .. deprecated::
-                请改用 :func:`core.config.decorator.on_module_config`。
+                请改用 :func:`core.builtins.config.decorator.on_module_config`。
                 本方法要求配置模板反向导入模块对象（``from . import <模块变量>``），
                 同包内任何文件在顶层读取该模板都会与包的初始化互相等待而形成循环导入。
 
@@ -344,7 +350,7 @@ class Bind:
             """
 
             def wrap(cls):
-                return _process_class(cls, "module_" + self.module_name, secret=secret)
+                return process_config_class(cls, "module_" + self.module_name, secret=secret)
 
             if cls is None:
                 return wrap
@@ -400,7 +406,7 @@ def module(
     :param support_languages: 此命令支持的语言列表。
     """
 
-    frame = inspect.currentframe().f_back
+    frame = sys._getframe(1)
     caller_file = frame.f_globals.get("__file__", None)
 
     py_module_name = ""
@@ -436,6 +442,6 @@ def module(
         _py_module_name=py_module_name,
         _db_load=True,
     )
-    frame = inspect.currentframe()
-    ModulesManager.add_module(module, frame.f_back.f_globals["__name__"])
+    caller_frame = sys._getframe(1)
+    ModulesManager.add_module(module, caller_frame.f_globals["__name__"])
     return Bind.Module(module_name)

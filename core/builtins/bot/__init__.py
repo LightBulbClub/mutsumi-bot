@@ -1,7 +1,7 @@
 """机器人内置模块 - 提供核心的机器人功能接口和会话管理。"""
 
 import asyncio
-from typing import Any, Awaitable, Callable
+from typing import Any, Awaitable, Callable, cast
 
 from core.alive import Alive
 from core.builtins.message.chain import *
@@ -12,7 +12,7 @@ from core.builtins.session.info import EventInfo, SessionInfo, FetchedSessionInf
 from core.builtins.session.internal import MessageSession, FetchedMessageSession, normalize_outgoing_chain
 from core.builtins.session.lock import ExecutionLockList
 from core.builtins.temp import *
-from core.config.base import CoreConfig
+from core.config.core import CoreConfig
 from core.constants.info import Info
 from core.constants.path import PrivateData, data_path
 from core.database.models import (
@@ -87,13 +87,14 @@ class Bot:
         session_info = inject_features(session_info, features)
 
         async def _process_msg():
+            # 处理期间登记存活标记，Server 侧的 hold／send 因此不会与删除竞速。
             ctx_manager.add_context(session_info, ctx)
+            ctx_manager.activate_context(session_info)
             try:
                 await ServerAPI.receive_message(session_info)
-
-                await asyncio.sleep(1)
             finally:
                 # 队列异常或任务被取消时也必须释放平台 SDK 消息对象。
+                ctx_manager.deactivate_context(session_info)
                 ctx_manager.del_context(session_info)
 
         task = asyncio.create_task(_process_msg(), name=f"process-message-{session_info.session_id or 'unknown'}")
@@ -224,19 +225,27 @@ class Bot:
         """将待推送的会话按「场景组 + 消息通道」归拢。
 
         :param session_list: 待推送的会话列表
-        :return: 分组后的会话列表，每组内部保持原有顺序
+        :return: 分组后的会话列表，每组内部按推送优先级排列
         """
         channel_maps: dict[str, dict[str, int]] = {}
+        order_maps: dict[str, dict[str, int]] = {}
         groups: dict[tuple[str, Any], list[FetchedSessionInfo]] = {}
 
         for session_ in session_list:
             union_id = session_.target_union_id
             if union_id and union_id not in channel_maps:
-                channel_maps[union_id] = await TargetUnionBind.list_channels(union_id)
+                rows = await TargetUnionBind.list_push_order(union_id)
+                channel_maps[union_id] = {target_id: channel_id for target_id, channel_id, _ in rows}
+                order_maps[union_id] = {target_id: index for index, (target_id, _, _) in enumerate(rows)}
             channel_id = channel_maps.get(union_id, {}).get(session_.target_id) if union_id else None
             # 查不到通道号即表示该场景没有绑定行，按独立场景处理，不与其它场景归为一组。
             key = (union_id, channel_id) if union_id and channel_id else ("", session_.target_id)
             groups.setdefault(key, []).append(session_)
+
+        # 分组顺序沿用 session_list，组内顺序决定队首与回退顺序，须与绑定行的排列一致。
+        for (union_id, _), hops in groups.items():
+            order = order_maps.get(union_id, {})
+            hops.sort(key=lambda hop: order.get(hop.target_id, 0))
 
         return list(groups.values())
 
@@ -375,7 +384,7 @@ class Bot:
         return slot_num
 
     @classmethod
-    def register_bot(cls, client_name: str | None = None, private_data_path: str | None = None):
+    def register_bot(cls, client_name: str, private_data_path: str | None = None):
         """注册机器人实例。
 
         :param client_name: 客户端名称（如 "qq"、"discord" 等）
@@ -392,7 +401,7 @@ class Bot:
     @classmethod
     async def send_direct_message(
         cls,
-        target: SessionInfo,
+        target: SessionInfo | FetchedSessionInfo | FetchedMessageSession | MessageSession | str | None,
         message: Chainable,
         disable_secret_check: bool = False,
     ):
@@ -409,11 +418,11 @@ class Bot:
         if isinstance(target, (SessionInfo, FetchedSessionInfo)):
             target = await FetchedMessageSession.from_session_info(target)
 
-        if isinstance(target, (FetchedMessageSession, MessageSession)):
-            ...
-
         if not target:
             raise ValueError("Target not found.")
+
+        if not isinstance(target, (FetchedMessageSession, MessageSession)):
+            raise TypeError("Target must be a SessionInfo, MessageSession or target ID.")
 
         message = get_message_chain(target.session_info, message)
 
@@ -438,7 +447,11 @@ class Bot:
         # 退役客户端停止一切主动推送，滤除与场景组展开一并由 fetch_union_target_list 承担
         for session in await cls.pick_channel_heads(await cls.fetch_union_target_list(union_id)):
             # 消息链类型均无 __call__，可据此与消息工厂相区分
-            chain = await message(session) if callable(message) else message
+            if callable(message):
+                factory = cast(Callable[[FetchedSessionInfo], Awaitable[Chainable | None]], message)
+                chain = await factory(session)
+            else:
+                chain = message
             if chain is None:
                 continue
             await cls.send_direct_message(

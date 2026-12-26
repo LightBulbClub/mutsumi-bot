@@ -1,4 +1,5 @@
-from datetime import datetime, timedelta, UTC
+from datetime import timedelta, UTC
+from typing import Any, cast
 
 import matplotlib.pyplot as plt
 from dateutil.relativedelta import relativedelta
@@ -7,10 +8,11 @@ from tortoise.exceptions import DoesNotExist
 from core.builtins.bot import Bot
 from core.builtins.message.internal import Image, I18NContext, FormattedTime
 from core.component import module
-from core.config.base import CoreConfig
+from core.config.core import CoreConfig
 from core.database.models import AnalyticsData
 from core.logger import Logger
 from core.utils.cache import random_cache_path
+from core.utils.timezone import core_midnight
 
 enable_analytics = CoreConfig.enable_analytics
 
@@ -26,14 +28,6 @@ async def get_first_record():
         Logger.exception()
 
 
-def local_midnight() -> datetime:
-    """取本地时区的今日零点，且带上时区信息。
-
-    :return: 带本地时区的今日零点。
-    """
-    return datetime.now().astimezone().replace(hour=0, minute=0, second=0, microsecond=0)
-
-
 def annotate_points(data_x: list[str], data_y: list[int]) -> None:
     """在折线的各数据点上方标注数值，并按需抬高 y 轴上限。
 
@@ -42,9 +36,12 @@ def annotate_points(data_x: list[str], data_y: list[int]) -> None:
     """
     ax = plt.gca()
     annotations = [
-        ax.annotate(y, (x, y), textcoords="offset points", xytext=(0, 10), ha="center") for x, y in zip(data_x, data_y)
+        ax.annotate(str(y), cast(Any, (x, y)), textcoords="offset points", xytext=(0, 10), ha="center")
+        for x, y in zip(data_x, data_y)
     ]
     figure = ax.get_figure()
+    if figure is None:
+        return
     figure.canvas.draw()
 
     axes_height = ax.get_window_extent().height
@@ -76,7 +73,7 @@ async def _(msg: Bot.MessageSession):
             await msg.finish(I18NContext("core.message.analytics.none"))
         get_counts = await AnalyticsData.all().count()
 
-        old = local_midnight()
+        old = core_midnight()
         new = old + timedelta(days=1)
         get_counts_today = await AnalyticsData.get_count_by_times(new, old)
 
@@ -108,7 +105,7 @@ async def _(msg: Bot.MessageSession, module: str | None = None):
             )
         data_ = {}
         # 零点在循环外取一次：逐次取会在跨零点时把前后两天的边界混在一起
-        midnight = local_midnight()
+        midnight = core_midnight()
         for d in range(30):
             old = midnight - timedelta(days=29 - d)
             new = old + timedelta(days=1)
@@ -125,7 +122,7 @@ async def _(msg: Bot.MessageSession, module: str | None = None):
         plt.ylabel("Counts")
         plt.tick_params(axis="x", labelrotation=45, which="major", labelsize=10)
 
-        plt.gca().yaxis.get_major_locator().set_params(integer=True)
+        cast(Any, plt.gca().yaxis.get_major_locator()).set_params(integer=True)
         annotate_points(data_x, data_y)
         path = f"{random_cache_path()}.png"
         plt.savefig(path)
@@ -152,7 +149,7 @@ async def _(msg: Bot.MessageSession, module: str | None = None):
             )
         data_ = {}
         # 本月一日在循环外取一次：逐次取会在跨零点时把前后两个月的边界混在一起
-        first_day = local_midnight().replace(day=1)
+        first_day = core_midnight().replace(day=1)
         for m in range(12):
             old = first_day - relativedelta(months=11 - m)
             new = old + relativedelta(months=1)
@@ -169,7 +166,7 @@ async def _(msg: Bot.MessageSession, module: str | None = None):
         plt.ylabel("Counts")
         plt.tick_params(axis="x", labelrotation=45, which="major", labelsize=10)
 
-        plt.gca().yaxis.get_major_locator().set_params(integer=True)
+        cast(Any, plt.gca().yaxis.get_major_locator()).set_params(integer=True)
         annotate_points(data_x, data_y)
         path = f"{random_cache_path()}.png"
         plt.savefig(path)
