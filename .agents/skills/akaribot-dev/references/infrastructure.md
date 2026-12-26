@@ -240,7 +240,7 @@ config/
 
 ### 5.9 队列系统 (`core/queue/`)
 
-可配置后端的 Peer RPC 与信号总线，用于 Client 与 Server 进程间通信。`jobqueue.toml` 的 `[jobqueue].jobqueue_backend` 选择后端实现（`websocket` 为默认推荐项，另可选 `database`），配置通过 `JobQueueConfig` 与 `JobQueueSecretConfig` 读取。后端的 `PeerRegistry` 与 `MessageTransport` 成套装配，连接或鉴权失败时直接终止初始化。切换后端应在停机窗口进行并重启全部进程。主数据库为 SQLite 且选用 `database` 后端时，连接会设置 30 秒 `busy_timeout` 与 WAL，每轮最多领取 100 条任务。
+可配置后端的 Peer RPC 与信号总线，用于 Client 与 Server 进程间通信。`jobqueue.toml` 的 `[jobqueue].jobqueue_backend` 选择后端实现（`websocket` 为默认推荐项，另可选 `database`），配置通过 `JobQueueConfig` 与 `JobQueueSecretConfig` 读取。后端的 `PeerRegistry` 与 `MessageTransport` 成套装配，连接或鉴权失败时直接终止初始化。切换后端应在停机窗口进行并重启全部进程。主数据库为 SQLite 且选用 `database` 后端时，连接会设置 30 秒 `busy_timeout` 与 WAL，每轮最多领取 100 条任务，并在单个事务内逐行按 `status = "pending"` 条件领取。
 
 ```
 Client 进程                    共享数据库 / Hub                Server 进程
@@ -302,7 +302,7 @@ report = await invalidate.gather(PeerSelector.service("Server"), version=8)
 **生命周期与后端细节**：
 
 - **数据库后端**：任务行在消费或读取响应后即删除（`.submit()` / `.emit()` 由接收方删除，等待型 RPC 与 `.gather()` 由发起方 `consume_responses()` 读取后删除），遗留终态行由定时任务按 `(status, timestamp)` 索引清理。本地超时或取消时调用 `abandon()` 清理未处理的队列行（不会中断已开始执行的远端 handler）。
-- **WebSocket 后端**：由 `jobqueue_websocket_mode = "embedded" | "external"` 与 `jobqueue_websocket_url` 配置。`embedded` 模式由 `bot.py` 自动启停 `jobqueue-hub` 子进程并要求回环 `ws` 地址；`external` 模式连接外部 Hub（非回环地址须用 `wss` 并配置共享令牌）。`pre_init` 会为留空的 `jobqueue_websocket_token` 生成 256 位随机密钥写回配置。Hub 校验握手身份、限制单 Peer 出站队列与帧大小，并在目标断线时将直投任务标记为 unavailable。
+- **WebSocket 后端**：由 `jobqueue_websocket_mode = "embedded" | "external"` 与 `jobqueue_websocket_url` 配置。`embedded` 模式由 `bot.py` 自动启停 `jobqueue-hub` 子进程并要求回环 `ws` 地址；`external` 模式连接外部 Hub（非回环地址须用 `wss` 并配置共享令牌）。`pre_init` 会为留空的 `jobqueue_websocket_token` 生成 256 位随机密钥写回配置。内置模式下守护进程为每个 Peer 子进程单独生成凭据并随进程参数下发，Hub 将其绑定到首个使用它的 `peer_id`，重连前重复使用会被拒绝；外部 Hub 无从获知这些凭据，只依赖共享令牌与网络隔离。Hub 校验握手身份、拒绝携带 `Origin` 的握手，并限制 Peer 元数据、能力列表、连接数、在途投递总量与单来源在途数、请求 deadline、单 Peer 出站队列与帧大小；目标断线时将直投任务标记为 unavailable。
 - **跨进程序列化**：进程间不共享内存对象，跨进程参数与返回值需可序列化（如 `MessageChain.to_list()`、`SessionInfo` 的 cattrs 序列化）。
 
 ---

@@ -8,6 +8,7 @@ from pathlib import Path
 
 from fastapi import HTTPException, Request, File, Form, UploadFile
 from fastapi.responses import Response, FileResponse, PlainTextResponse
+from starlette.background import BackgroundTask
 from tortoise import Tortoise
 from tortoise.exceptions import OperationalError
 
@@ -143,11 +144,20 @@ if dev_mode:
             temp_dir = tempfile.mkdtemp()
             zip_name = f"{target.name}.zip"
             zip_path = Path(temp_dir) / zip_name
-            with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zipf:
-                for file in target.rglob("*"):
-                    zipf.write(file, file.relative_to(target))
-            Logger.info(f'[WebUI] {ip} downloaded file: "{display_path}.zip"')
-            return FileResponse(zip_path, filename=zip_name)
+            try:
+                with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zipf:
+                    for file in target.rglob("*"):
+                        zipf.write(file, file.relative_to(target))
+                Logger.info(f'[WebUI] {ip} downloaded file: "{display_path}.zip"')
+                return FileResponse(
+                    zip_path,
+                    filename=zip_name,
+                    background=BackgroundTask(shutil.rmtree, temp_dir, ignore_errors=True),
+                )
+            except Exception:
+                # Cleanup on error
+                shutil.rmtree(temp_dir, ignore_errors=True)
+                raise
         except HTTPException as e:
             raise e
         except Exception:

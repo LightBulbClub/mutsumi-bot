@@ -1,3 +1,4 @@
+import asyncio
 import time
 from collections import OrderedDict
 
@@ -150,7 +151,7 @@ async def _load_text(url: str) -> tuple[str, bool]:
         if not html:
             continue
         fetched = True
-        text = _to_plain_text(html)
+        text = await asyncio.to_thread(_to_plain_text, html)
         if text:
             return text, True
     return "", fetched

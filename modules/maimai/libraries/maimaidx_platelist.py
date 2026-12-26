@@ -1,3 +1,5 @@
+import asyncio
+
 from PIL import Image, ImageDraw, ImageFont
 
 from core.builtins.bot import Bot
@@ -404,5 +406,5 @@ async def generate(msg: Bot.MessageSession, payload: dict, plate: str, use_cache
     song_list, song_complete = await _get_plate_process(msg, payload, plate, use_cache)
     remaster_required = mai_plate_remaster_required if version in ["覇", "舞"] else []
 
-    pic = DrawPlateList(plate, song_list, song_complete, remaster_required).get_dir()
+    pic = await asyncio.to_thread(lambda: DrawPlateList(plate, song_list, song_complete, remaster_required).get_dir())
     return pic

@@ -165,6 +165,21 @@ async def _test_remote_error_keeps_originating_call_context():
         )
 
 
+def _test_caller_traceback_is_compact():
+    def invoke_from_application():
+        return JobQueueBase._capture_caller_traceback()
+
+    details = invoke_from_application()
+    lines = details.splitlines()
+    return (
+        "invoke_from_application" in details
+        and len(details.encode("utf-8")) < 4096
+        and 0 < details.count('File "') <= JobQueueBase.RPC_CALLER_TRACEBACK_FRAMES
+        # 不读取源码行：每帧只占一行。
+        and all(line.startswith(('  File "', "--- ", "method:", "target:", "task_id:")) for line in lines)
+    )
+
+
 async def _test_error_details_stay_within_protocol_limit():
     request = RpcRequest(
         "traceback-limit",
@@ -562,6 +577,7 @@ async def test_rpc_transport(tester: Tester):
     await tester.test(_test_bidirectional_nested_calls, "双向嵌套 RPC 并发回包")
     await tester.test(_test_remote_errors_and_invalid_method_are_distinct, "远端异常与未知方法独立错误")
     await tester.test(_test_remote_error_keeps_originating_call_context, "远端异常保留调用方上下文")
+    await tester.test(_test_caller_traceback_is_compact, "调用方栈按帧数与体积收敛")
     await tester.test(_test_error_details_stay_within_protocol_limit, "错误详情遵守协议长度上限")
     await tester.test(_test_local_cancellation_does_not_cancel_or_retry_remote_effect, "取消等待不取消或重试远端副作用")
     await tester.test(_test_handler_deadline_allows_cleanup_rpc, "执行超时仍能完成清理 RPC")

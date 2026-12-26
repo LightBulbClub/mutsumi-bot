@@ -218,6 +218,22 @@ def _test_secret_update_registers_batch():
         Secret.data.update(saved)
 
 
+def _test_badword_rule_cache_follows_nested_mutations():
+    from core.builtins.filter import _compiled_badword_rules, badword_rules
+
+    original = {key: list(words) for key, words in badword_rules.items()}
+    try:
+        badword_rules.clear()
+        badword_rules["probe"] = ["alpha"]
+        first = {word for word, _, _ in _compiled_badword_rules()}
+        badword_rules["probe"].append("beta")
+        second = {word for word, _, _ in _compiled_badword_rules()}
+        return first == {"alpha"} and second == {"alpha", "beta"}
+    finally:
+        badword_rules.clear()
+        badword_rules.update(original)
+
+
 @func_case
 async def test_secret_filter(tester: Tester):
     """发送链路敏感信息拦截测试"""
@@ -227,4 +243,5 @@ async def test_secret_filter(tester: Tester):
     await tester.test(_test_bot_send_private_message_replaces_leaking_chains, "Bot.send_private_message 拦截敏感信息")
     await tester.test(_test_card_text_is_filtered_and_localized, "卡片文案过滤词库并解析本地化，链接保持完整")
     await tester.test(_test_secret_update_registers_batch, "Secret.update 登记批量密钥")
+    await tester.test(_test_badword_rule_cache_follows_nested_mutations, "过滤词缓存随嵌套列表修改失效")
     return tester

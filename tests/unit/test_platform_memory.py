@@ -238,6 +238,10 @@ async def _test_web_disconnect_keeps_newer_websocket() -> bool:
         def __init__(self):
             self.accepted = asyncio.Event()
             self.disconnect = asyncio.Event()
+            self.headers = {}
+            self.query_params = {}
+            self.cookies = {}
+            self.client = SimpleNamespace(host="127.0.0.1")
 
         async def accept(self):
             self.accepted.set()

@@ -6,6 +6,7 @@ from core.builtins.session.tasks import SessionTaskManager
 from core.constants import Info, Secret
 from core.database.models import JobQueuesTable
 from core.logger import Logger
+from core.utils.cache import cleanup_cache
 from core.utils.container import ExpiringTempDict
 from core.utils.http import get_url
 from core.utils.petal import reset_petals_if_due
@@ -20,6 +21,7 @@ async def hourly_background_task():
     await SessionTaskManager.bg_check()
     await JobQueuesTable.clear_task()
     await ExpiringTempDict.clear_all()
+    await asyncio.to_thread(cleanup_cache)
     await reset_petals_if_due()
 
 
@@ -57,7 +59,7 @@ async def fetch_ip_info():
         Secret.ip_address = ip
 
         Logger.info("Getting IP information...")
-        ip_info = await get_url("http://ip-api.com/json/{ip}", timeout=10, fmt="json")
+        ip_info = await get_url(f"http://ip-api.com/json/{ip}", timeout=10, fmt="json")
         if ip_info and ip_info.get("country"):
             Secret.ip_country = ip_info.get("country")
         Logger.success("Successfully get IP information.")

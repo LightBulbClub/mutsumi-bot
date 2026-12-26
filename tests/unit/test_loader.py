@@ -752,6 +752,21 @@ def _test_dependency_scan_covers_from_import_and_dynamic_import():
     return dependencies == {"modules.alpha", "modules.beta", "modules.gamma"}
 
 
+def _test_dependency_scan_cache_invalidates_on_change():
+    package = "modules.__test_loader_dependency_cache"
+    with TemporaryDirectory() as temp_dir:
+        root = Path(temp_dir)
+        (root / "entry.py").write_text("from modules import alpha\n", encoding="utf-8")
+        module = ModuleType(package)
+        module.__path__ = [temp_dir]
+        module.__file__ = str(root / "__init__.py")
+        with patch.dict(sys.modules, {package: module}):
+            first = ModulesManager._scan_package_dependencies(package)
+            (root / "entry.py").write_text("from modules import beta_and_more\n", encoding="utf-8")
+            second = ModulesManager._scan_package_dependencies(package)
+    return first == {"modules.alpha"} and second == {"modules.beta_and_more"}
+
+
 def _test_locale_fingerprint_detects_removed_files():
     package = "modules.__test_loader_locale_removal"
     with TemporaryDirectory() as temp_dir:
@@ -1294,6 +1309,10 @@ async def test_loader(tester: Tester):
     await tester.test(
         _test_dependency_scan_covers_from_import_and_dynamic_import,
         "热重载依赖扫描覆盖动态导入形式",
+    )
+    await tester.test(
+        _test_dependency_scan_cache_invalidates_on_change,
+        "热重载依赖扫描缓存随文件变化失效",
     )
     await tester.test(
         _test_locale_fingerprint_detects_removed_files,

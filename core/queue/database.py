@@ -57,10 +57,12 @@ class DatabaseMessageTransport:
         return BatchSendResult.accepted_all(requests)
 
     async def receive(self, targets: list[str], peer_id: str | None = None) -> list[RpcRequest]:
+        candidates = await JobQueuesTable.get_all(targets, limit=self.CLAIM_BATCH_SIZE)
+        if not candidates:
+            return []
+        claimed_rows = await self._claim_candidates(candidates, peer_id)
         requests = []
-        for row in await JobQueuesTable.get_all(targets, limit=self.CLAIM_BATCH_SIZE):
-            if not await row.claim(peer_id):
-                continue
+        for row in claimed_rows:
             envelope = row.args if isinstance(row.args, dict) else {}
             requests.append(
                 RpcRequest(
@@ -78,6 +80,22 @@ class DatabaseMessageTransport:
                 )
             )
         return requests
+
+    async def _claim_candidates(self, candidates: list[JobQueuesTable], peer_id: str | None) -> list[JobQueuesTable]:
+        # 整批领取的每条 UPDATE 仍带 status="pending" 条件，语义与逐行 claim 相同，
+        # 并发消费者（包括同一 peer 的两次轮询）只有一方能拿到；区别在于它们共用一个事务，
+        # 把最多 100 次提交与 fsync 收敛为一次。
+        claimed: list[JobQueuesTable] = []
+        async with in_transaction(JobQueuesTable._meta.default_connection) as connection:
+            for row in candidates:
+                updated = await (
+                    JobQueuesTable.filter(task_id=row.task_id, status="pending")
+                    .using_db(connection)
+                    .update(status="processing", claimed_by=peer_id)
+                )
+                if updated:
+                    claimed.append(row)
+        return claimed
 
     async def consume_responses(self, task_ids: list[str]) -> list[RpcResponse]:
         """读取并删除调用方已经能够接收的终态结果。"""

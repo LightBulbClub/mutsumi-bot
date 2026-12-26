@@ -566,9 +566,10 @@ async def get_plate_process(
             msg_chain.append(I18NContext("maimai.message.plate.difficult.last"))
             for i, s in enumerate(sorted(song_remain_difficult, key=lambda i: i[3])):  # 根据定数排序结果
                 self_record = ""
-                if (s[0], s[-2]) in song_record:  # 显示剩余13+以上歌曲信息
-                    record_index = song_record.index((s[0], s[-2]))
-                    if goal in ["將", "者"]:
+                record_key = (str(s[0]), s[-2])
+                if record_key in song_record:  # 显示剩余13+以上歌曲信息
+                    record_index = song_record.index(record_key)
+                    if goal in ["将", "者"]:
                         self_record = f"{verlist[record_index]['achievements']:.4f}%"
                     elif goal in ["極", "神"]:
                         if verlist[record_index]["fc"]:
@@ -592,9 +593,10 @@ async def get_plate_process(
             for i, s in enumerate(sorted(song_remain, key=lambda i: i[2])):  # 根据难度排序结果
                 m = (await total_list.get()).by_id(s[0])
                 self_record = ""
-                if [int(s[0]), s[-2]] in song_record:  # 显示剩余歌曲信息
-                    record_index = song_record.index((s[0], s[-2]))
-                    if goal in ["將", "者"]:
+                record_key = (str(s[0]), s[-2])
+                if record_key in song_record:  # 显示剩余歌曲信息
+                    record_index = song_record.index(record_key)
+                    if goal in ["将", "者"]:
                         self_record = f"{verlist[record_index]['achievements']:.4f}%"
                     elif goal in ["極", "神"]:
                         if verlist[record_index]["fc"]:

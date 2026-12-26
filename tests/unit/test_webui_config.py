@@ -1,4 +1,4 @@
-"""bots.web.api 单元测试 - 配置文件删除接口（临时目录）。"""
+"""bots.web.api 单元测试 - 配置文件读写与删除接口（临时目录）。"""
 
 import inspect
 from pathlib import Path
@@ -77,11 +77,76 @@ async def _test_delete_config_file_reports_missing_config_dir():
             return await _call(lambda: endpoint(None, "module_probe.toml")) == (404, "config_dir_not_found")
 
 
+class _FakeRequest:
+    def __init__(self, payload: dict):
+        self._payload = payload
+
+    async def json(self) -> dict:
+        return self._payload
+
+
+async def _test_config_file_endpoints_reject_escapes():
+    read_endpoint = inspect.unwrap(web_api.get_config_file)
+    write_endpoint = inspect.unwrap(web_api.edit_config_file)
+    with TemporaryDirectory() as temp_dir:
+        root = Path(temp_dir)
+        directory = root / "config"
+        directory.mkdir()
+        (directory / "module_probe.toml").write_text("probe_value = 1\n", encoding="utf-8")
+        outside = root / "outside.toml"
+        outside.write_text("secret = 1\n", encoding="utf-8")
+        config_patch, jwt_patch, ip_patch = _patched(directory)
+        with config_patch, jwt_patch, ip_patch:
+            escaped_read = await _call(lambda: read_endpoint(None, "../outside.toml"))
+            nested_read = await _call(lambda: read_endpoint(None, "sub/module_probe.toml"))
+            escaped_write = await _call(
+                lambda: write_endpoint(_FakeRequest({"content": "pwned = 1\n"}), "../outside.toml")
+            )
+            nested_write = await _call(
+                lambda: write_endpoint(_FakeRequest({"content": "pwned = 1\n"}), "sub/module_probe.toml")
+            )
+            allowed = await _call(lambda: read_endpoint(None, "module_probe.toml"))
+        return (
+            escaped_read == (400, "Bad request")
+            and nested_read == (400, "Bad request")
+            and escaped_write == (400, "Bad request")
+            and nested_write == (400, "Bad request")
+            and outside.read_text(encoding="utf-8") == "secret = 1\n"
+            and allowed == (200, {"content": "probe_value = 1\n"})
+        )
+
+
+async def _test_config_file_endpoints_reject_symlink_escape():
+    read_endpoint = inspect.unwrap(web_api.get_config_file)
+    with TemporaryDirectory() as temp_dir:
+        root = Path(temp_dir)
+        directory = root / "config"
+        directory.mkdir()
+        outside = root / "outside.toml"
+        outside.write_text("secret = 1\n", encoding="utf-8")
+        try:
+            (directory / "link.toml").symlink_to(outside)
+        except (OSError, NotImplementedError):
+            return True
+        config_patch, jwt_patch, ip_patch = _patched(directory)
+        with config_patch, jwt_patch, ip_patch:
+            return await _call(lambda: read_endpoint(None, "link.toml")) == (400, "Bad request")
+
+
 @func_case
 async def test_webui_config_delete(tester: Tester):
     """bots.web.api: 配置文件删除接口测试"""
     await tester.test(_test_delete_config_file_removes_file, "删除配置文件测试")
     await tester.test(_test_delete_config_file_rejects_unsafe_names, "删除配置文件校验测试")
     await tester.test(_test_delete_config_file_reports_missing_config_dir, "配置目录缺失测试")
+
+    return tester
+
+
+@func_case
+async def test_webui_config_read_write(tester: Tester):
+    """bots.web.api: 配置文件读写接口路径校验测试"""
+    await tester.test(_test_config_file_endpoints_reject_escapes, "配置读写拒绝路径穿越测试")
+    await tester.test(_test_config_file_endpoints_reject_symlink_escape, "配置读写拒绝符号链接逃逸测试")
 
     return tester

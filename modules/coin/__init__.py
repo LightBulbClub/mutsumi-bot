@@ -36,11 +36,13 @@ async def flip_coins(count: int):
         return I18NContext("coin.message.nocoin")
 
     coin_total_weight = FACE_UP_WEIGHT + FACE_DOWN_WEIGHT + STAND_WEIGHT
+    if coin_total_weight <= 0:
+        raise ConfigValueError("{I18N:error.config.invalid}")
     face_up = 0
     face_down = 0
     stand = 0
     for _ in range(count):
-        rand_num = Random.randint(1, coin_total_weight)
+        rand_num = Random.randint(0, coin_total_weight - 1)
         if rand_num < FACE_UP_WEIGHT:
             face_up += 1
         elif rand_num < FACE_UP_WEIGHT + FACE_DOWN_WEIGHT:

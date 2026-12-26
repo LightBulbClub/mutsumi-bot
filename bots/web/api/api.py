@@ -1,8 +1,10 @@
+import asyncio
 import mimetypes
 import os
 import platform
 import time
 from datetime import datetime, timedelta, UTC
+from pathlib import Path
 
 import psutil
 from cpuinfo import get_cpu_info
@@ -30,9 +32,21 @@ from .auth import verify_jwt
 from bots.web.context import resolve_media_url
 
 started_time = datetime.now()
+_cpu_brand: str | None = None
+
+
+def _get_cpu_brand() -> str:
+    global _cpu_brand
+    if _cpu_brand is None:
+        try:
+            _cpu_brand = str(get_cpu_info()["brand_raw"])
+        except Exception:
+            _cpu_brand = "Unknown"
+    return _cpu_brand
 
 
 default_locale = BaseConfig.default_locale
+MAX_ANALYTICS_DAYS = 365
 
 PLATFORM_PREFIX_CACHE_TTL = 60
 _platform_prefix_cache: tuple[float, dict[str, list[str]]] | None = None
@@ -53,7 +67,7 @@ async def filter_by_bound_id(bind_model, prefix: str | None, id: str | None) -> 
 
 async def map_bound_ids(bind_model, union_ids: list[str]) -> dict[str, list[str]]:
     id_field = bind_model._meta.pk_attr
-    mapping = {u: [] for u in union_ids}
+    mapping: dict[str, list[str]] = {u: [] for u in union_ids}
     if not union_ids:
         return mapping
     for row in await bind_model.filter(union_id__in=union_ids).values(id_field, "union_id"):
@@ -153,11 +167,10 @@ def dump_target_group(target: TargetUnionInfo, channels: dict[str, int]) -> dict
 
 
 async def resolve_sender_unions(ids: list[str]) -> list[str]:
-    resolved = []
-    for i in ids:
-        bind = await SenderUnionBind.get_or_none(sender_id=i)
-        resolved.append(bind.union_id if bind else i)
-    return list(dict.fromkeys(resolved))
+    if not ids:
+        return []
+    binds = dict(await SenderUnionBind.filter(sender_id__in=ids).values_list("sender_id", "union_id"))
+    return list(dict.fromkeys(binds.get(i, i) for i in ids))
 
 
 @app.get("/api")
@@ -223,7 +236,11 @@ async def server_info(request: Request):
         },
         # 各进程内存占用：memory 为字节，metric 说明口径（USS / RSS）。
         "processes": processes,
-        "cpu": {"cpu_brand": get_cpu_info()["brand_raw"], "cpu_percent": psutil.cpu_percent(interval=1)},
+        # 采样固定耗时 1 秒，须放到线程池执行，否则会冻结整个 Web 进程的事件循环。
+        "cpu": {
+            "cpu_brand": await asyncio.to_thread(_get_cpu_brand),
+            "cpu_percent": await asyncio.to_thread(psutil.cpu_percent, 1),
+        },
         "memory": {
             "total": psutil.virtual_memory().total / (1024 * 1024),
             "used": psutil.virtual_memory().used / (1024 * 1024),
@@ -239,7 +256,7 @@ async def server_info(request: Request):
 
 @app.get("/api/analytics")
 @limiter.limit("20/minute")
-async def get_analytics(request: Request, days: int = Query(1)):
+async def get_analytics(request: Request, days: int = Query(1, ge=1, le=MAX_ANALYTICS_DAYS)):
     verify_jwt(request)
     try:
         # 时间窗口须以带时区的 datetime 传入：AnalyticsData.timestamp 是 DatetimeField，
@@ -267,7 +284,7 @@ async def get_analytics(request: Request, days: int = Query(1)):
 @limiter.limit("10/minute")
 async def get_analytics_modules(
     request: Request,
-    days: int = Query(1, ge=1),
+    days: int = Query(1, ge=1, le=MAX_ANALYTICS_DAYS),
 ):
     """按模块汇总调用次数，供统计页的「模块调用数量」图表使用。"""
     verify_jwt(request)
@@ -320,6 +337,19 @@ def _list_cfg_files() -> list[str]:
     return cfg_files
 
 
+def _resolve_cfg_file(cfg_filename: str, detail: str = "Bad request") -> Path:
+    # 解析后比对父目录：仅接受配置目录直属的 TOML 文件，路径穿越、子目录与指向目录外的
+    # 符号链接都会被拒绝。以字符串前缀判断会被 `..` 与 Windows 的反斜杠绕过。
+    try:
+        resolved = (config_path / cfg_filename).resolve()
+        config_root = config_path.resolve()
+    except (OSError, ValueError, RuntimeError):
+        raise HTTPException(status_code=400, detail=detail)
+    if resolved.suffix != ".toml" or resolved.parent != config_root:
+        raise HTTPException(status_code=400, detail=detail)
+    return resolved
+
+
 @app.get("/api/config")
 @limiter.limit("30/minute")
 async def get_config_list(request: Request):
@@ -339,11 +369,7 @@ async def get_config_file(request: Request, cfg_filename: str):
     verify_jwt(request)
     if not config_path.exists():
         raise HTTPException(status_code=404, detail="Not found")
-    cfg_file_path = config_path / cfg_filename
-    if not cfg_filename.endswith(".toml"):
-        raise HTTPException(status_code=400, detail="Bad request")
-    if not str(cfg_file_path).startswith(str(config_path)):
-        raise HTTPException(status_code=400, detail="Bad request")
+    cfg_file_path = _resolve_cfg_file(cfg_filename)
 
     try:
         with open(cfg_file_path, "r", encoding="UTF-8") as f:
@@ -365,11 +391,7 @@ async def edit_config_file(request: Request, cfg_filename: str):
 
         if not config_path.exists():
             raise HTTPException(status_code=404, detail="Not found")
-        cfg_file_path = config_path / cfg_filename
-        if not cfg_filename.endswith(".toml"):
-            raise HTTPException(status_code=400, detail="Bad request")
-        if not str(cfg_file_path).startswith(str(config_path)):
-            raise HTTPException(status_code=400, detail="Bad request")
+        cfg_file_path = _resolve_cfg_file(cfg_filename)
 
         body = await request.json()
         content = body["content"]
@@ -395,14 +417,7 @@ async def delete_config_file(request: Request, cfg_filename: str):
 
         if not config_path.exists():
             raise HTTPException(status_code=404, detail="config_dir_not_found")
-        if not cfg_filename.endswith(".toml"):
-            raise HTTPException(status_code=400, detail="invalid_config_name")
-
-        config_root = config_path.resolve()
-        cfg_file_path = (config_path / cfg_filename).resolve()
-        # 仅允许配置目录直属的 TOML 文件，避免路径穿越与误删子目录中的内容。
-        if cfg_file_path.parent != config_root:
-            raise HTTPException(status_code=400, detail="invalid_config_name")
+        cfg_file_path = _resolve_cfg_file(cfg_filename, detail="invalid_config_name")
         if cfg_file_path.name in PROTECTED_CONFIG_FILES:
             Logger.warning(f'[WebUI] {ip} failed to delete the protected config file: "{cfg_filename}"')
             raise HTTPException(status_code=403, detail="protected_config")

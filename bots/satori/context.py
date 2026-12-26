@@ -24,7 +24,9 @@ from core.builtins.session.bot_state import BotState
 from core.builtins.session.context import ContextManager
 from core.builtins.session.features import Features
 from core.builtins.session.info import SessionInfo
+from core.config.core import CoreConfig
 from core.logger import Logger
+from core.utils.http import private_ip_check
 from core.utils.media import resolve_media_base64, resolve_media_path
 
 # 私聊频道由平台分配，主动发送前先换取频道 ID 并缓存，避免每次发信都创建频道。
@@ -57,7 +59,11 @@ def _guess_mime(path: str) -> str:
 
 async def _upload_media(account: Account, element: ImageElement | AudioElement | VideoElement) -> str | None:
     """取得可在消息元素中引用的媒体地址：已可直链的地址原样使用，本地文件优先上传。"""
-    if element.path.startswith(("http://", "https://", "data:")):
+    if element.path.startswith(("http://", "https://")):
+        if not CoreConfig.allow_request_private_ip:
+            await private_ip_check(element.path)
+        return element.path
+    if element.path.startswith("data:"):
         return element.path
 
     media_path = await resolve_media_path(element)
@@ -80,7 +86,7 @@ async def _upload_media(account: Account, element: ImageElement | AudioElement |
 
 
 async def _private_channel_id(account: Account, user_id: str) -> str | None:
-    key = f"{account.platform}:{user_id}"
+    key = f"{account.platform}:{account.self_id}:{user_id}"
     if key in _private_channels:
         return _private_channels[key]
     try:
@@ -278,7 +284,7 @@ class SatoriContextManager(ContextManager):
             Logger.warning(f"Invalid Satori user id {user_id}, cannot send private message.")
             return []
         platform, member_id = info
-        account = select_account(platform)
+        account = select_account(platform, session_info.bot_id)
         if account is None:
             Logger.warning(f"No Satori account available for platform {platform!r}.")
             return []

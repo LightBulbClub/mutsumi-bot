@@ -22,11 +22,16 @@ admin = module(
 
 async def _display_union_list(msg: Bot.MessageSession, union_ids: list[str]) -> list[PlainElement]:
     delimiter = str(I18NContext("message.delimiter"))
-    lines = []
-    for union_id in union_ids:
-        bound_ids = await SenderUnionBind.list_ids(union_id)
-        lines.append(Plain(delimiter.join(bound_ids) if bound_ids else union_id))
-    return lines
+    if not union_ids:
+        return []
+    # 一次取回全部绑定，避免按 union 逐条查询。
+    grouped: dict[str, list[str]] = {}
+    rows = await SenderUnionBind.filter(union_id__in=union_ids).values_list(SenderUnionBind.id_field, "union_id")
+    for bound_id, union_id in rows:
+        grouped.setdefault(union_id, []).append(bound_id)
+    return [
+        Plain(delimiter.join(bound_ids) if (bound_ids := grouped.get(union_id)) else union_id) for union_id in union_ids
+    ]
 
 
 async def _resolve_union_id(user: str, create: bool = True) -> str:

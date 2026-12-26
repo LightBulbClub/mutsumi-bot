@@ -61,7 +61,8 @@ async def _(msg: Bot.MessageSession, status: Annotated[bool, Choice()]):
 
 @wb.hook("login_wiki_bots")
 async def _(ctx: Bot.ModuleHookContext):
-    Logger.debug("Received login_wiki_bots hook: " + str(ctx.args["cookies"]))
+    # 只记录已登录的站点，凭据不得写入调试日志。
+    Logger.debug(f"Received login_wiki_bots hook for {len(ctx.args['cookies'])} site(s).")
 
 
 @wb.schedule(DateTrigger(core_now() + timedelta(seconds=30)))

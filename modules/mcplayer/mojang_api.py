@@ -28,7 +28,7 @@ async def uuid_to_skin_and_cape(uuid):
         path = None
         if is_cape and (cape_download := await download(f"https://crafatar.com/capes/{uuid}")) is not None:
             cape = PILImage.open(cape_download)
-            cape.crop((0, 0, 10, 16))
+            cape = cape.crop((0, 0, 10, 16))
             path = cache_path / f"{uuid}_fixed.png"
             cape.save(path)
         return {"render": render, "skin": skin, "cape": path}

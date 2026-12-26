@@ -4,8 +4,6 @@ import re
 import traceback
 
 from collections.abc import Sequence
-from typing import cast
-
 from core.constants.exceptions import InvalidTemplatePattern, InvalidCommandFormatError
 
 # 最大嵌套深度限制 - 防止无限递归
@@ -134,6 +132,9 @@ class Optional:
     def __init__(self, args: dict[str, dict], flagged=False):
         self.flagged = flagged
         self.args = args
+
+
+ParsedArgValue = Argument | Optional | bool | list[Argument]
 
 
 class MatchedResult:
@@ -454,7 +455,7 @@ def parse_argv(argv: Sequence[str], templates: list["Template"]) -> MatchedResul
             # 选项匹配只在 `--` 之前的 token 上进行，`--` 之后的 token 一律按操作数处理
             # 切片返回新列表，因此后续的删除操作不会修改传入的 argv（保护输入数据）
             argv_copy, operand_argv = _split_option_terminator(argv)
-            parsed_argv = {}
+            parsed_argv: dict[str, ParsedArgValue] = {}
             original_template = template
             afters = []
             missed = False
@@ -575,13 +576,11 @@ def parse_argv(argv: Sequence[str], templates: list["Template"]) -> MatchedResul
                         if isinstance(template_arguments[-1], ArgumentPattern):
                             if template_arguments[-1].name.startswith("<"):
                                 # 最后一个参数是值参数，将剩余参数按原始空白追加到它
-                                argv_keys = list(parsed_argv.keys())
-                                last_value = cast(
-                                    Argument, parsed_argv[argv_keys[argv_keys.index(template_arguments[-1].name)]]
-                                )
-                                last_value.value += _join_tokens(argv_copy, leading_gap=True)
-                                # 剩余 token 已并入上一个值参数，清空以避免重复处理
-                                argv_copy.clear()
+                                last_arg = parsed_argv.get(template_arguments[-1].name)
+                                if isinstance(last_arg, Argument):
+                                    last_arg.value += _join_tokens(argv_copy, leading_gap=True)
+                                    # 剩余 token 已并入上一个值参数，清空以避免重复处理
+                                    argv_copy.clear()
 
             # 将成功构建的匹配添加到结果列表
             matched_result.append(MatchedResult(parsed_argv, original_template, template.priority, choices))

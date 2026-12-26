@@ -1,3 +1,6 @@
+import asyncio
+import time
+
 import orjson
 
 from core.builtins.message.internal import I18NContext, Plain
@@ -9,7 +12,37 @@ from core.utils.web_render import web_render, ElementScreenshotOptions
 
 elements = ["div[class^='MuiContainer-root']"]
 
-spx_cache = {}
+spx_cache: dict = {}
+SPX_CACHE_TTL = 3600
+SPX_CACHE_RETRY = 60
+_spx_next_refresh = 0.0
+_spx_lock = asyncio.Lock()
+
+
+async def _refresh_spx_cache() -> None:
+    """按间隔刷新翻译词库；并发请求共享同一次刷新，失败后短暂退避。"""
+    global _spx_next_refresh
+    now = time.monotonic()
+    if now < _spx_next_refresh:
+        return
+    async with _spx_lock:
+        now = time.monotonic()
+        if now < _spx_next_refresh:
+            return
+        try:
+            get_spx = await get_url(
+                "https://spxx-db.teahouse.team/crowdin/zh-CN/zh_CN.json", 200, attempt=1, timeout=10
+            )
+            data = orjson.loads(get_spx) if get_spx else None
+            if not isinstance(data, dict):
+                raise ValueError("Invalid translation cache payload")
+            # 解析成功后再替换，避免损坏的响应先清空现有缓存。
+            spx_cache.clear()
+            spx_cache.update(data)
+            _spx_next_refresh = time.monotonic() + SPX_CACHE_TTL
+        except Exception:
+            Logger.exception("[Bugtracker] Failed to refresh translation cache: ")
+            _spx_next_refresh = time.monotonic() + SPX_CACHE_RETRY
 
 
 async def make_screenshot(page_link):
@@ -32,12 +65,14 @@ async def bugtracker_get(msg, mojira_id: str):
     try:
         get_json = await post_url(
             "https://bugs.mojang.com/api/jql-search-post",
-            f"""{{
-                "advanced": true,
-                "project": "{id_.split("-", 1)[0]}",
-                "search": "key = {id_}",
-                "maxResults": 1
-            }}""",
+            orjson.dumps(
+                {
+                    "advanced": True,
+                    "project": id_.split("-", 1)[0],
+                    "search": f"key = {id_}",
+                    "maxResults": 1,
+                }
+            ),
             201,
             headers={"Content-Type": "application/json"},
         )
@@ -52,10 +87,8 @@ async def bugtracker_get(msg, mojira_id: str):
         raise e
     except Exception as e:
         raise e
-    if mojira_id not in spx_cache:
-        get_spx = await get_url("https://spxx-db.teahouse.team/crowdin/zh-CN/zh_CN.json", 200)
-        if get_spx:
-            spx_cache.update(orjson.loads(get_spx))
+    if msg.session_info.locale.locale == "zh_cn":
+        await _refresh_spx_cache()
     if id_ in spx_cache and msg.session_info.locale.locale == "zh_cn":
         data["translation"] = spx_cache[id_]
     errmsg = ""

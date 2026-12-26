@@ -452,23 +452,27 @@ class ConfigManager:
         cls.watch()
         q = q.lower()
         cls._ensure_writable(q, table_name)
-        found = False
         table_name = "config" if not table_name else table_name.lower()
-        try:
-            for t in cls._store.values[table_name].keys():
-                if isinstance(cls._store.values[table_name][t], Table):
-                    table = as_table(cls._store.values[table_name][t])
-                    if q in table:
-                        del table[q]
-                        found = True
-        except (AttributeError, KeyError):
-            pass
+        # 与 write 一致，在写锁内重载后再删除，避免用旧内存副本覆盖其它进程的修改。
+        with cls._store.exclusive():
+            cls._store.load()
+            found = False
+            try:
+                for t in cls._store.values[table_name].keys():
+                    if isinstance(cls._store.values[table_name][t], Table):
+                        table = as_table(cls._store.values[table_name][t])
+                        if q in table:
+                            del table[q]
+                            found = True
+            except (AttributeError, KeyError):
+                pass
 
-        if not found:
-            return False
+            if not found:
+                return False
 
-        cls.save()
-        return True
+            cls._store.save()
+            cls._store.load()
+            return True
 
     @classmethod
     def edit_write(

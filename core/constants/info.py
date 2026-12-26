@@ -49,7 +49,7 @@ class Info:
     :param use_url_md_format: 是否启用 URL MarkDown 格式。
     """
 
-    version = None
+    version: str | None = None
     subprocess = False
     binary_mode = False
     command_parsed = 0

@@ -45,6 +45,8 @@ if TYPE_CHECKING:
 
 # 匹配哈希缓存 - 缓存消息与模块的匹配结果，加速处理
 match_hash_cache = ExpiringTempDict()
+# 单个会话在去重窗口内可累计任意多个匹配哈希，须设上限避免长期占用内存。
+MAX_MATCH_HASH_PER_TARGET = 512
 
 LONG_REGEX_MESSAGE_LENGTH = 75
 
@@ -820,10 +822,6 @@ async def _execute_regex(msg: "Bot.MessageSession", modules, identify_str):
                                 Logger.warning("Match loop detected, skipping...")
                                 continue
 
-                            match_hash_cache[msg.session_info.target_id][matched_hash] = ExpiringTempDict(
-                                exp=1, root=False
-                            )
-
                             prepare_result = await _dispatch_stage(
                                 HookPoint.REGEX_PREPARE,
                                 msg,
@@ -866,9 +864,15 @@ async def _execute_regex(msg: "Bot.MessageSession", modules, identify_str):
                             if not await try_acquire_execution_lock(msg):
                                 continue
 
-                            # 标记须在调用处理函数之前落下：处理函数为协程，其执行期间同一场景的
-                            # 下条消息若到达，标记尚未设置便会重复触发。抛异常时同样保留标记——
-                            # 下游链路本就有问题，再次触发只是白费开销。
+                            # 去重标记须在获得执行锁后才写入，避免未执行的匹配污染后续消息；
+                            # 同时须在处理函数首个 await 之前落下，否则执行期间到达的相同消息会重复触发。
+                            target_matches = match_hash_cache[msg.session_info.target_id]
+                            target_matches.clear_expired()
+                            if len(target_matches) >= MAX_MATCH_HASH_PER_TARGET:
+                                target_matches.clear()
+                            target_matches[matched_hash] = ExpiringTempDict(exp=1, root=False)
+
+                            # 抛异常时同样保留标记——下游链路本就有问题，再次触发只是白费开销。
                             if rfunc.trigger_once_startup:
                                 mark_regex_once(m, index, msg.session_info.target_id)
 

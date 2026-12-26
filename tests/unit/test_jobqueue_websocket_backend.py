@@ -203,7 +203,7 @@ def _test_websocket_settings_use_mode_and_url_as_single_source():
             jobqueue_websocket_mode=" EMBEDDED ",
             jobqueue_websocket_url=" ws://localhost:8766 ",
         ),
-        mock_config(JobQueueSecretConfig, jobqueue_websocket_token=""),
+        mock_config(JobQueueSecretConfig, jobqueue_websocket_token="loopback-token"),
     ):
         settings = WebSocketSettings.from_config()
     if (
@@ -235,6 +235,13 @@ def _test_websocket_settings_use_mode_and_url_as_single_source():
             return False
         except (TypeError, ValueError):
             pass
+
+    # 内置 Hub 同样可被同机任意进程访问，共享令牌不得留空。
+    try:
+        WebSocketSettings(url="ws://127.0.0.1:8765/jobqueue", token="")
+        return False
+    except ValueError:
+        pass
 
     with (
         mock_config(

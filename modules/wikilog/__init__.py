@@ -209,6 +209,13 @@ async def _(
     if filters:
         logtype = type_map.get(logtype)
         if logtype:
+            for pattern in filters:
+                if pattern == "*":
+                    continue
+                try:
+                    re.compile(pattern)
+                except re.error:
+                    await msg.finish(I18NContext("wikilog.message.filter.test.failed"))
             records = await WikiLogTargetSetInfo.get_by_target_id(msg)
             infos = records.infos
             wiki_info = WikiLib(apilink)
@@ -464,23 +471,23 @@ async def _():
                             first_fetch = False
                             if not fetch_cache[id_][wiki]["AbuseLog"]:
                                 first_fetch = True
+                            filters = fetches[id_][wiki]["AbuseLog"]["filters"]
+                            compiled_filters = None
+                            if "*" not in filters and filters:
+                                compiled_filters = []
+                                for pattern in filters:
+                                    try:
+                                        compiled_filters.append(re.compile(pattern))
+                                    except re.error:
+                                        Logger.warning(f"Invalid wikilog filter regex ignored: {pattern}")
                             for y in query["query"]["abuselog"]:
                                 identify = convert_data_to_text(y)
                                 if identify not in fetch_cache[id_][wiki]["AbuseLog"]:
                                     fetch_cache[id_][wiki]["AbuseLog"].append(identify)
                                     if not first_fetch:
-                                        matched_f = False
-                                        if (
-                                            "*" in fetches[id_][wiki]["AbuseLog"]["filters"]
-                                            or not fetches[id_][wiki]["AbuseLog"]["filters"]
-                                        ):
-                                            matched_f = True
-                                        else:
-                                            for f in fetches[id_][wiki]["AbuseLog"]["filters"]:
-                                                fc = re.compile(f)
-                                                if fc.search(identify):
-                                                    matched_f = True
-                                                    break
+                                        matched_f = compiled_filters is None or any(
+                                            fc.search(identify) for fc in compiled_filters
+                                        )
                                         if matched_f:
                                             matched_logs[id_][wiki]["AbuseLog"].append(y)
                     except Exception:
@@ -499,6 +506,15 @@ async def _():
                             first_fetch = False
                             if not fetch_cache[id_][wiki]["RecentChanges"]:
                                 first_fetch = True
+                            filters = fetches[id_][wiki]["RecentChanges"]["filters"]
+                            compiled_filters = None
+                            if "*" not in filters and filters:
+                                compiled_filters = []
+                                for pattern in filters:
+                                    try:
+                                        compiled_filters.append(re.compile(pattern))
+                                    except re.error:
+                                        Logger.warning(f"Invalid wikilog filter regex ignored: {pattern}")
                             for y in query["query"]["recentchanges"]:
                                 if "actionhidden" in y:
                                     continue
@@ -506,18 +522,9 @@ async def _():
                                 if identify not in fetch_cache[id_][wiki]["RecentChanges"]:
                                     fetch_cache[id_][wiki]["RecentChanges"].append(identify)
                                     if not first_fetch:
-                                        matched_f = False
-                                        if (
-                                            "*" in fetches[id_][wiki]["RecentChanges"]["filters"]
-                                            or not fetches[id_][wiki]["RecentChanges"]["filters"]
-                                        ):
-                                            matched_f = True
-                                        else:
-                                            for f in fetches[id_][wiki]["RecentChanges"]["filters"]:
-                                                fc = re.compile(f)
-                                                if fc.search(identify):
-                                                    matched_f = True
-                                                    break
+                                        matched_f = compiled_filters is None or any(
+                                            fc.search(identify) for fc in compiled_filters
+                                        )
                                         if matched_f:
                                             matched_logs[id_][wiki]["RecentChanges"].append(y)
                     except Exception:

@@ -196,8 +196,8 @@ class SessionInfo:
     sender_union_id: str | None = None
     # 本场景在其场景组内的消息通道号，同组同号即现实中的同一个场景，详见 channel_key
     target_channel_id: int = 1
-    banned_users: list | None = None
-    custom_admins: list | None = None
+    banned_users: list[str] | None = None
+    custom_admins: list[str] | None = None
     # 会话一律经 assign() 建立，其中必定按场景语言赋值；此处的默认值仅用于
     # 反序列化等缺省情形，故声明为非可选，免去各调用点无谓的判空。
     locale: Locale = field(factory=lambda: Locale(default_locale))
@@ -208,7 +208,7 @@ class SessionInfo:
     bot_name: str | None = None
     bot_id: str | None = None
     muted: bool | None = None
-    enabled_modules: list | None = None
+    enabled_modules: list[str] | None = None
     petal: int | None = None
     prefixes: list[str] = field(factory=list)
     # 平台消息入口额外声明的前缀（如 Discord Slash、QQ 官方的 ``/``）。
@@ -244,7 +244,7 @@ class SessionInfo:
         message_id: str | None = None,
         reply_id: str | None = None,
         messages: MessageChain | None = None,
-        prefixes: list[str] | None = [],  # skipcq
+        prefixes: list[str] | None = None,
         ctx_slot: int = 0,
         fetch: bool = False,
         is_private: bool = False,
@@ -280,9 +280,7 @@ class SessionInfo:
         custom_prefixes = target_union_info.target_data.get("command_prefix", [])
         if isinstance(custom_prefixes, str):
             custom_prefixes = [custom_prefixes]
-        prefixes = (
-            list(dict.fromkeys([*platform_prefixes, *custom_prefixes, *command_prefix])) if prefixes is not None else []
-        )
+        prefixes = list(dict.fromkeys([*platform_prefixes, *custom_prefixes, *command_prefix]))
 
         tmp = tmp or {}
 

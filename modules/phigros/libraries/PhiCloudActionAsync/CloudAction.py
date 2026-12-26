@@ -83,7 +83,7 @@ class PigeonRequest:
 
         logger.debug(f"请求方法：{method}")
         logger.debug(f"请求 URL：{url}")
-        logger.debug(f"请求头：{resp.request.headers}")
+        logger.debug(f"请求头字段：{sorted(resp.request.headers.keys())}")
         logger.debug(f"状态码：{resp.status_code}")
 
         # httpx 的 Request.content 恒为 bytes，无请求体时为 b""
@@ -293,7 +293,7 @@ class PhigrosCloud:
             "sessionToken"
         ]
 
-        logger.debug(f'函数 "refreshSessionToken()" 返回：{new_sessionToken}')
+        logger.debug("函数 refreshSessionToken() 返回：<redacted>")
         return new_sessionToken
 
     async def uploadNickname(self, name: str):

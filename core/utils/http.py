@@ -14,7 +14,7 @@ from typing import Any, cast
 import filetype as ft
 import httpx
 from aiofile import async_open
-from tenacity import retry, wait_fixed, stop_after_attempt
+from tenacity import retry, retry_if_exception_type, wait_fixed, stop_after_attempt
 
 from core.config.core import CoreConfig
 from core.config.network import proxy, ssl_verify
@@ -137,7 +137,13 @@ async def request_url(
         if Info.http_mock_strict:
             raise ExternalException(f"No HTTP fixture recorded for [{method}] {url}")
 
-    @retry(stop=stop_after_attempt(attempt), wait=wait_fixed(3), reraise=True)
+    # 只重试网络传输失败与 429/5xx；确定性 4xx 与解析错误重试只会浪费一次固定等待。
+    @retry(
+        stop=stop_after_attempt(attempt),
+        wait=wait_fixed(3),
+        retry=retry_if_exception_type((ExternalException, httpx.TransportError)),
+        reraise=True,
+    )
     async def _request():
         Logger.debug(f"[{method}] {url}")
 
@@ -153,7 +159,8 @@ async def request_url(
                 ck.load(cookies)
                 cookies_dict = {key: morsel.value for key, morsel in ck.items()}
                 client.cookies.update(cookies_dict)
-                Logger.debug(f"Using cookies: {cookies_dict}")
+                # 只记录名称：调试日志会落盘留存，凭据值不得写入。
+                Logger.debug(f"Using cookies: {sorted(cookies_dict)}")
             try:
                 resp = await client.request(
                     method=method,

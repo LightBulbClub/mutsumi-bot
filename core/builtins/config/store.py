@@ -13,6 +13,10 @@ from tomlkit import TOMLDocument, dumps as toml_dumps, parse as toml_parser
 from core.constants.exceptions import ConfigOperationError, ConfigValueError
 
 
+class _ConfigLockBusy(Exception):
+    """非阻塞获取配置锁失败；调用方应稍后重试而不是在事件循环内等待。"""
+
+
 class TomlStore:
     """一个配置目录下全部 TOML 文件的内存副本。"""
 
@@ -33,7 +37,7 @@ class TomlStore:
         self._lock_depth = 0
 
     @contextmanager
-    def exclusive(self) -> Generator[None, None, None]:
+    def exclusive(self, *, wait: bool = True) -> Generator[None, None, None]:
         if self._lock_depth:
             self._lock_depth += 1
             try:
@@ -56,6 +60,8 @@ class TomlStore:
                         continue
                 except OSError:
                     pass
+                if not wait:
+                    raise _ConfigLockBusy
                 if time.monotonic() > deadline:
                     raise ConfigOperationError("Operation timeout.")
                 sleep(0.05)
@@ -67,8 +73,8 @@ class TomlStore:
             os.close(fd)
             lock_path.unlink(missing_ok=True)
 
-    def load(self) -> None:
-        with self.exclusive():
+    def load(self, *, wait_for_lock: bool = True) -> None:
+        with self.exclusive(wait=wait_for_lock):
             try:
                 for file_name in [cfg.name for cfg in self.path.glob("*.toml")]:
                     cfg_name = file_name
@@ -107,7 +113,15 @@ class TomlStore:
     def _atomic_write(path: Path, content: str) -> None:
         tmp_path = path.with_name(f"{path.name}.{os.getpid()}.tmp")
         try:
-            with open(tmp_path, "w", encoding="utf-8") as f:
+            # 配置可能含 [secret] 表，按仅属主可读写创建，避免同机其他账号读取。
+            tmp_path.unlink(missing_ok=True)
+            fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            try:
+                file = os.fdopen(fd, "w", encoding="utf-8")
+            except BaseException:
+                os.close(fd)
+                raise
+            with file as f:
                 f.write(content)
                 f.flush()
                 os.fsync(f.fileno())
@@ -142,7 +156,12 @@ class TomlStore:
                 cfg_file = cfg if cfg.endswith(".toml") else f"{cfg}.toml"
                 if cfg_file in mtimes and mtimes[cfg_file] != self._mtimes.get(cfg):
                     logger.warning("[Config] Config file has been modified, reloading...")
-                    self.load()
+                    try:
+                        # 配置读取常发生在事件循环内，不能为了等另一个进程的写锁而阻塞；
+                        # 拿不到锁就保留旧值，下个观察周期再试。
+                        self.load(wait_for_lock=False)
+                    except _ConfigLockBusy:
+                        logger.debug("[Config] Config lock is held by another process, retrying later.")
                     break
         finally:
             # 若不置于 finally 中，一旦加载抛出异常，此后 watch() 将永久空转，磁盘上的改动无法再被读取。

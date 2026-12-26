@@ -2,6 +2,7 @@ import asyncio
 import secrets
 import time
 import uuid
+from typing import Any, cast
 
 import orjson
 from fastapi import WebSocket
@@ -27,12 +28,23 @@ from core.utils.media import resolve_media_path
 from .info import sender_prefix
 
 _MEDIA_URL_LIFETIME = 600
+# 逐条登记时全量复制字典的代价随存活条目数线性增长，故按固定间隔清理过期条目。
+_MEDIA_URL_PRUNE_INTERVAL = 60
 _media_urls: dict[str, tuple[str, float]] = {}
+_media_urls_next_prune = 0.0
+
+
+def _prune_media_urls(now: float) -> None:
+    for token in [key for key, value in _media_urls.items() if value[1] <= now]:
+        _media_urls.pop(token, None)
 
 
 def register_media_url(path: str) -> str:
+    global _media_urls_next_prune
     now = time.monotonic()
-    _media_urls.update({token: value for token, value in _media_urls.items() if value[1] > now})
+    if now >= _media_urls_next_prune:
+        _prune_media_urls(now)
+        _media_urls_next_prune = now + _MEDIA_URL_PRUNE_INTERVAL
     token = secrets.token_urlsafe(32)
     _media_urls[token] = (path, now + _MEDIA_URL_LIFETIME)
     return f"/api/media/{token}"
@@ -54,7 +66,7 @@ def _serialize_buttons(frame: ButtonFrameElement) -> list[list[dict]]:
         buttons = []
         for button in row.buttons:
             payload = button.payload
-            item = {"show": button.show, "value": payload.value, "reply_id": payload.reply_id}
+            item: dict[str, Any] = {"show": button.show, "value": payload.value, "reply_id": payload.reply_id}
             if payload.permission.value == "all":
                 item["permission"] = payload.permission.value
             if payload.click_limit != 1:
@@ -122,11 +134,11 @@ async def _serialize_element(x, session_info: SessionInfo) -> dict | None:
         kind = "audio" if isinstance(x, AudioElement) else "video"
         return {"type": kind, "content": register_media_url(media_path)}
     if isinstance(x, ActionTextElement):
-        return {
-            "type": "action_text",
-            "content": x.text.text,
-            "show": x.show.text if x.show else x.text.text,
-        }
+        # 内层可能是尚未解析的多语言元素，本层无法取得会话语言，故先解析为纯文本。
+        resolved = x.resolve(session_info)
+        text = cast(PlainElement, resolved.text).text
+        show = cast(PlainElement, resolved.show).text if resolved.show is not None else text
+        return {"type": "action_text", "content": text, "show": show}
     if isinstance(x, ButtonFrameElement):
         return {"type": "button_frame", "content": _serialize_buttons(x)}
     if isinstance(x, EmbedElement):

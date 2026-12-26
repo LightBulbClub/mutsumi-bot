@@ -1,5 +1,5 @@
+import asyncio
 import ipaddress
-import socket
 from typing import Any
 
 from core.builtins.bot import Bot
@@ -89,7 +89,7 @@ async def check_ip(ip: str):
             if key in data:
                 res[key] = data[key]
         try:
-            reverse = socket.getnameinfo((ip, 0), 0)
+            reverse = await asyncio.get_running_loop().getnameinfo((ip, 0), 0)
             res["reverse"] = reverse[0]
         except Exception:
             Logger.warning("Unable to fetch reverse DNS.")

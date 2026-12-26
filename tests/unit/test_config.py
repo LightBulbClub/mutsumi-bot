@@ -1,6 +1,11 @@
 """core.config 配置系统单元测试。"""
 
+import time
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
+
+from tomlkit import parse as toml_parser
 
 from core.builtins.config import Config, use_source
 from core.config.core import CoreConfig, CoreSecretConfig
@@ -104,6 +109,37 @@ def _test_mock_config_rejects_unknown_field():
         return CoreConfig.use_emote is original
 
 
+def _watch_with_held_lock(hold_lock: bool) -> tuple[float, bool]:
+    from core.builtins.config.store import TomlStore
+
+    with TemporaryDirectory() as temp_dir:
+        root = Path(temp_dir)
+        (root / "config.toml").write_text('[config]\nprobe = "new"\n', encoding="utf-8")
+        if hold_lock:
+            (root / ".config.lock").write_text("held", encoding="utf-8")
+        store = TomlStore(root)
+        store.values = {"config": toml_parser('[config]\nprobe = "old"\n')}
+        store._mtimes = {}
+        store._last_watch = 0.0
+        store._watch_lock = False
+        started = time.monotonic()
+        store.watch()
+        elapsed = time.monotonic() - started
+        reloaded = store.values["config"]["config"]["probe"] == "new"
+    return elapsed, reloaded
+
+
+def _test_watch_does_not_block_on_held_lock():
+    elapsed, reloaded = _watch_with_held_lock(hold_lock=True)
+    # 遇到其它进程持有的配置锁时不得阻塞事件循环。
+    return elapsed < 0.5 and reloaded is False
+
+
+def _test_watch_reloads_when_unlocked():
+    elapsed, reloaded = _watch_with_held_lock(hold_lock=False)
+    return elapsed < 0.5 and reloaded is True
+
+
 @func_case
 async def test_config(tester: Tester):
     """core.config: Config 函数测试"""
@@ -112,6 +148,8 @@ async def test_config(tester: Tester):
     await tester.test(_test_config_get_url_branch, "Config get_url 分支测试")
     await tester.test(_test_config_get_url_no_slash, "Config get_url 尾部斜杠测试")
     await tester.test(_test_config_get_url_none, "Config get_url None 测试")
+    await tester.test(_test_watch_does_not_block_on_held_lock, "配置观察遇到锁时不阻塞")
+    await tester.test(_test_watch_reloads_when_unlocked, "配置观察正常重载")
     return tester
 
 

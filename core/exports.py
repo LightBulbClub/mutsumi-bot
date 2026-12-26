@@ -7,7 +7,7 @@ T = TypeVar("T")
 
 
 class Exports(dict[str, Any]):
-    def register(self, exporter: Type[T], name: str | None = None):
+    def register(self, exporter: Type[T], name: str | None = None) -> None:
         self[exporter.__name__ if not name else name] = exporter
 
     def get(self, name: object, default: Any = None) -> Any:

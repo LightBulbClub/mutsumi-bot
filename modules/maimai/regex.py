@@ -155,9 +155,9 @@ async def _(msg: Bot.MessageSession):
                 tp = ["SD", "DX"]
             level = res[2]
             if res[1] == "":
-                music_data = (await total_list.get()).filter(level=level, type=tp)
+                music_data = (await total_list.get()).filter(level=level, dxtype=tp)
             else:
-                music_data = (await total_list.get()).filter(level=level, diff=[get_diff(res[1])], type=tp)
+                music_data = (await total_list.get()).filter(level=level, diff=[get_diff(res[1])], dxtype=tp)
             if len(music_data) == 0:
                 await msg.finish(I18NContext("maimai.message.music_not_found"))
             else:

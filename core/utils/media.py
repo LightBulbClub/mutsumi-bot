@@ -11,12 +11,14 @@ from PIL import Image as PILImage
 
 from core.builtins.message.chain import MessageChain
 from core.builtins.message.elements import AudioElement, ImageElement, VideoElement
+from core.builtins.types import MessageElement
 from core.config.core import CoreConfig
 from core.logger import Logger
 from core.utils.cache import random_cache_path
 
 ffmpeg_path = CoreConfig.ffmpeg_path
 threshold = CoreConfig.media_compression_threshold
+MEDIA_COMPRESSION_TIMEOUT = 120
 
 
 async def resolve_media_path(element: ImageElement | AudioElement | VideoElement) -> str | None:
@@ -52,9 +54,13 @@ async def resolve_media_base64(element: ImageElement | AudioElement | VideoEleme
     path = await resolve_media_path(element)
     if path is None:
         return None
-    try:
+
+    def _encode() -> str:
         with open(path, "rb") as file:
             return base64.b64encode(file.read()).decode("UTF-8")
+
+    try:
+        return await asyncio.to_thread(_encode)
     except OSError:
         Logger.exception(f"Unable to read media file {path}, skipping this element: ")
         return None
@@ -129,7 +135,21 @@ async def compress_audio_video(element: AudioElement | VideoElement, ffmpeg_path
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
-        _, stderr = await process.communicate()
+        try:
+            async with asyncio.timeout(MEDIA_COMPRESSION_TIMEOUT):
+                _, stderr = await process.communicate()
+        except TimeoutError:
+            if process.returncode is None:
+                process.kill()
+            await process.wait()
+            Logger.error(f"Failed to compress media {source}: ffmpeg timed out after {MEDIA_COMPRESSION_TIMEOUT}s.")
+            output.unlink(missing_ok=True)
+            return element
+        except asyncio.CancelledError:
+            if process.returncode is None:
+                process.kill()
+            await process.wait()
+            raise
 
         if process.returncode != 0 or not output.exists():
             detail = stderr.decode(errors="replace")[-500:]
@@ -160,12 +180,12 @@ async def compress_media_chain(chain: MessageChain) -> MessageChain:
 
     threshold_bytes = int(threshold * 1024 * 1024)
     compressed = deepcopy(chain)
-    valid_elements = []
+    valid_elements: list[MessageElement] = []
     resolved_ffmpeg = None
 
     for element in compressed.values:
         if isinstance(element, ImageElement):
-            valid_elements.append(compress_image(element, threshold_bytes))
+            valid_elements.append(await asyncio.to_thread(compress_image, element, threshold_bytes))
             continue
         if not isinstance(element, (AudioElement, VideoElement)):
             valid_elements.append(element)

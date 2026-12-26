@@ -169,6 +169,33 @@ async def _test_temp_ban_shared_by_sender_union():
         temp_ban_counter.clear()
 
 
+async def _test_abuse_warning_creates_valid_temp_ban():
+    from core.builtins.parser.hooks import Stop
+    from modules.core.hooks.tos import _apply_abuse, _temp_ban_check, check_temp_ban, temp_ban_counter
+
+    first, second = await _bound_sessions("temp-ban-apply")
+    temp_ban_counter.clear()
+    try:
+        with (
+            patch("modules.core.hooks.tos._enable_tos", return_value=True),
+            patch("modules.core.hooks.tos._warning_counts", return_value=1),
+            patch.object(MockMessageSession, "check_super_user", lambda self: False),
+            patch("modules.core.hooks.tos.abuse_warn_target", new_callable=AsyncMock),
+        ):
+            await _apply_abuse(first, "test")
+            entry = temp_ban_counter.get(first.session_info.sender_union_id)
+            remaining = await check_temp_ban(first.session_info.sender_union_id)
+            result = await _temp_ban_check(second)
+        return (
+            isinstance(entry, ExpiringTempDict)
+            and isinstance(remaining, (int, float))
+            and remaining > 0
+            and isinstance(result, Stop)
+        )
+    finally:
+        temp_ban_counter.clear()
+
+
 async def _test_rate_bucket_shared_by_sender_union():
     from core.builtins.parser.hooks import Stop
     from modules.core.hooks.tos import _buckets_all, _buckets_same, _msg_counter
@@ -198,6 +225,7 @@ async def test_tos(tester: Tester):
     await tester.test(_test_tos_report_delegates_to_send_report, "tos_report 经上报服务分发测试")
     await tester.test(_test_tos_report_email_takes_priority, "tos_report 邮件上报优先测试")
     await tester.test(_test_temp_ban_shared_by_sender_union, "临时封禁按用户 Union 共享测试")
+    await tester.test(_test_abuse_warning_creates_valid_temp_ban, "滥用警告生成的临时封禁可正常读取测试")
     await tester.test(_test_rate_bucket_shared_by_sender_union, "ToS 令牌桶按用户 Union 共享测试")
     await tester.test(_test_counter_overflow_survives_notify_failure, "超限拒绝不被通知故障丢弃测试")
     await tester.test(_test_penalty_cancellation_propagates, "ToS 通知保留取消与进程退出信号测试")

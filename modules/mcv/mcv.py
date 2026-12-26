@@ -1,3 +1,4 @@
+import asyncio
 import re
 from datetime import datetime
 
@@ -41,7 +42,8 @@ async def mcbv(msg: Bot.MessageSession):
     play_store_version = None
     if Secret.ip_country != "China":
         try:  # play store
-            play_store_version = google_play_scraper("com.mojang.minecraftpe")["version"]
+            play_store = await asyncio.to_thread(google_play_scraper, "com.mojang.minecraftpe")
+            play_store_version = play_store["version"]
         except Exception:
             pass
     ms_store_version = None

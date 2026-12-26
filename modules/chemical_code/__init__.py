@@ -249,12 +249,6 @@ async def _(msg: Bot.MessageSession, pcid: int):
 
 
 async def chemical_code(msg: Bot.MessageSession, id: int | None = None, random_mode=True, captcha_mode=False):
-    from PIL import Image as PImage
-    from rdkit import Chem
-
-    from rdkit.Chem import Draw
-    from rdkit.Chem.rdDepictor import Compute2DCoords
-
     play_state = PlayState("chemical_code", msg)
     if play_state.check():
         await msg.finish(I18NContext("game.message.running"))
@@ -268,35 +262,47 @@ async def chemical_code(msg: Bot.MessageSession, id: int | None = None, random_m
         play_state.update(**csr)  # 储存并获取不同用户所需的信息
         Logger.info(f"Answer: {play_state.get('answer')}")
 
-        mol = Chem.MolFromSmiles(play_state.get("smiles"))
-        if not mol:
+        def _render_molecule(smiles: str | None) -> tuple[int, str] | None:
+            from PIL import Image as PImage
+            from rdkit import Chem
+            from rdkit.Chem import Draw
+            from rdkit.Chem.rdDepictor import Compute2DCoords
+
+            mol = Chem.MolFromSmiles(smiles or "")
+            if not mol:
+                return None
+            Compute2DCoords(mol)
+            num_atoms = mol.GetNumAtoms()
+            # 画布随原子数平方增长，须设上限，避免单条命令耗尽进程内存。
+            size = min(max(num_atoms * 500 // 100, 500), 2000)
+            drawer = Draw.rdMolDraw2D.MolDraw2DCairo(size, size)
+            options = drawer.drawOptions()
+            options.padding = min(0.2 * (10 / max(num_atoms, 1)), 0.2)
+            options.setAtomPalette(element_colors)
+            drawer.SetDrawOptions(options)
+            drawer.DrawMolecule(mol)
+            drawer.FinishDrawing()
+            image_bytes = drawer.GetDrawingText()
+            image = PImage.open(io.BytesIO(image_bytes))
+            newpath = f"{random_cache_path()}.png"
+            image.save(newpath)
+            return num_atoms, newpath
+
+        rendered = await asyncio.to_thread(_render_molecule, play_state.get("smiles"))
+        if rendered is None:
             play_state.disable()
             await msg.finish(I18NContext("chemical_code.message.error"))
-
-        Compute2DCoords(mol)
-
-        num_atoms = mol.GetNumAtoms()
-        size = max(num_atoms * 500 // 100, 500)
-
-        drawer = Draw.rdMolDraw2D.MolDraw2DCairo(size, size)
-        options = drawer.drawOptions()
-        options.padding = min(0.2 * (10 / max(num_atoms, 1)), 0.2)
-        options.setAtomPalette(element_colors)
-        drawer.SetDrawOptions(options)
-        drawer.DrawMolecule(mol)
-        drawer.FinishDrawing()
-
-        image_bytes = drawer.GetDrawingText()
-        image = PImage.open(io.BytesIO(image_bytes))
-        newpath = f"{random_cache_path()}.png"
-        image.save(newpath)
+        num_atoms, newpath = rendered
 
         set_timeout = max(num_atoms // 30, 2)
 
         async def ans(msg: Bot.MessageSession, random_mode):
-            wait = await msg.wait_next_message(timeout=GAME_EXPIRED)
-            if play_state.check():
-                if (wait_text := wait.as_display(text_only=True)) != play_state.get("answer"):
+            while True:
+                wait = await msg.wait_next_message(timeout=GAME_EXPIRED)
+                if not play_state.check():
+                    return
+                wait_text = wait.as_display(text_only=True)
+                if wait_text != play_state.get("answer"):
                     if re.match(r"^[A-Za-z0-9]+$", wait_text):
                         try:
                             parse_ = parse_elements(wait_text)  # 解析消息中的化学元素
@@ -346,22 +352,23 @@ async def chemical_code(msg: Bot.MessageSession, id: int | None = None, random_m
                             Logger.exception()
 
                     Logger.info(f"{wait_text} != {play_state.get('answer')}")
-                    return await ans(wait, random_mode)
+                    msg = wait
+                    continue
                 send_ = [I18NContext("chemical_code.message.correct")]
                 if random_mode:
                     if g_msg := await gained_petal(wait, 1):
                         send_.append(g_msg)
                 play_state.disable()
                 await wait.finish(send_)
+                return
 
         async def timer(start):
-            if play_state.check():
+            while play_state.check():
                 if time.time() - start > 60 * set_timeout:
                     play_state.disable()
                     await msg.finish(I18NContext("chemical_code.message.timeup", answer=play_state.get("answer")))
-                else:
-                    await msg.sleep(1)  # 防冲突
-                    await timer(start)
+                    return
+                await msg.sleep(1)  # 防冲突
 
         if not captcha_mode:
             await msg.send_message(

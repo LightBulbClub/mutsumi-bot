@@ -118,6 +118,8 @@ class ModulesManager:
     _reload_package: str | None = None
     _locale_fingerprints: dict[str, tuple[tuple[str, str], ...]] = {}
     _dependency_graph: dict[str, set[str]] = {}
+    # 依赖扫描结果按源文件指纹缓存：重载时只需 stat，未改动的包不再读入并解析全部源码。
+    _dependency_cache: dict[str, tuple[tuple[tuple[str, int, int, int], ...], frozenset[str]]] = {}
 
     @classmethod
     def _locale_fingerprint(cls, py_module: str) -> tuple[tuple[str, str], ...]:
@@ -453,13 +455,30 @@ class ModulesManager:
                 source_files.extend(path.rglob("*.py"))
             elif path.suffix == ".py":
                 source_files.append(path)
+        source_files = sorted(
+            (source_file for source_file in source_files if "locales" not in source_file.parts),
+            key=str,
+        )
+        cacheable = True
+        fingerprints = []
+        for source_file in source_files:
+            try:
+                stat = source_file.stat()
+            except OSError:
+                cacheable = False
+                continue
+            fingerprints.append((str(source_file), stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns))
+        cache_key = tuple(fingerprints)
+        cached = cls._dependency_cache.get(package_name)
+        if cacheable and cached is not None and cached[0] == cache_key:
+            return set(cached[1])
+
         dependencies = set()
         for source_file in source_files:
-            if any(part == "locales" for part in source_file.parts):
-                continue
             try:
                 tree = ast.parse(source_file.read_text(encoding="utf-8"))
             except (OSError, SyntaxError, UnicodeDecodeError):
+                cacheable = False
                 continue
             for node in ast.walk(tree):
                 imported_names: tuple[str, ...] = ()
@@ -501,11 +520,14 @@ class ModulesManager:
                     dependency = cls._normalize_package_name(imported_name)
                     if dependency and dependency != package_name:
                         dependencies.add(dependency)
+        if cacheable:
+            cls._dependency_cache[package_name] = (cache_key, frozenset(dependencies))
         return dependencies
 
     @classmethod
     def _rebuild_dependency_graph(cls):
-        packages = {py_module for m in cls.modules if (py_module := cls.return_py_module(m))}
+        # 该方法可能在工作者线程中执行，先对注册表取快照，避免与事件循环上的增删竞争。
+        packages = {py_module for m in list(cls.modules) if (py_module := cls.return_py_module(m))}
         cls._dependency_graph = {
             package_name: cls._scan_package_dependencies(package_name) & packages for package_name in packages
         }
@@ -706,9 +728,24 @@ class ModulesManager:
                 return False, 0
 
     @classmethod
+    async def _run_threaded(cls, func, *args):
+        """在工作线程中执行只读扫描；取消时等待线程退出，避免与下一次重载交错。"""
+        worker = asyncio.create_task(asyncio.to_thread(func, *args))
+        try:
+            return await asyncio.shield(worker)
+        except asyncio.CancelledError:
+            try:
+                await asyncio.shield(worker)
+            except BaseException:
+                pass
+            raise
+
+    @classmethod
     async def _reload_module(cls, module_name: str):
         py_module = cls.return_py_module(module_name)
-        reload_packages = cls._reload_closure(py_module)
+        # 依赖扫描要读取并解析全部模块源码，本地语言文件指纹要逐个哈希；两者都放在线程里，
+        # 避免在重载窗口内阻塞事件循环上的消息处理与队列轮询。
+        reload_packages = await cls._run_threaded(cls._reload_closure, py_module)
         reload_package_set = set(reload_packages)
         python_module_snapshot = {
             name: module
@@ -716,7 +753,9 @@ class ModulesManager:
             if any(name == package_name or name.startswith(f"{package_name}.") for package_name in reload_packages)
         }
         related_modules = cls._module_names_for_py_modules(reload_package_set)
-        locale_fingerprints = {package_name: cls._locale_fingerprint(package_name) for package_name in reload_packages}
+        locale_fingerprints = await cls._run_threaded(
+            lambda: {package_name: cls._locale_fingerprint(package_name) for package_name in reload_packages}
+        )
         changed_locale_packages = {
             package_name
             for package_name, fingerprint in locale_fingerprints.items()

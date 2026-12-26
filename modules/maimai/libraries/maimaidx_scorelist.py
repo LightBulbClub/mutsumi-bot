@@ -1,3 +1,5 @@
+import asyncio
+
 from PIL import Image, ImageDraw, ImageFont
 
 from core.builtins.bot import Bot
@@ -278,5 +280,5 @@ async def generate(
         goal = goal.upper()
     song_list, song_played = await _get_level_process(msg, payload, level, goal, use_cache)
 
-    pic = DrawLevelList(level, goal, song_list, song_played).get_dir()
+    pic = await asyncio.to_thread(lambda: DrawLevelList(level, goal, song_list, song_played).get_dir())
     return pic

@@ -48,7 +48,7 @@ async def _test_backend_factory_obeys_config_without_fallback():
             jobqueue_websocket_max_message_bytes=1048576,
             jobqueue_websocket_command_timeout=10,
         ),
-        mock_config(JobQueueSecretConfig, jobqueue_websocket_token=""),
+        mock_config(JobQueueSecretConfig, jobqueue_websocket_token="factory-token"),
     ):
         websocket = create_jobqueue_backend("websocket")
     if not isinstance(websocket, WebSocketJobQueueBackend):

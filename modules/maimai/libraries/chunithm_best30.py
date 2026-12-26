@@ -1,3 +1,4 @@
+import asyncio
 from typing import Any
 
 from PIL import Image, ImageDraw, ImageFont
@@ -361,5 +362,7 @@ async def generate(
         best.push(await ChartInfo.from_json(c))
     for c in n20:
         new.push(await ChartInfo.from_json(c))
-    pic = DrawBest(best, new, resp.get("nickname", ""), resp.get("rating", 0), source).get_dir()
+    pic = await asyncio.to_thread(
+        lambda: DrawBest(best, new, resp.get("nickname", ""), resp.get("rating", 0), source).get_dir()
+    )
     return pic

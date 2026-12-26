@@ -6,6 +6,8 @@ import base64
 import html
 import random
 import re
+from pathlib import Path
+
 from attrs import define
 from collections.abc import Sequence
 from copy import deepcopy
@@ -38,6 +40,7 @@ from core.builtins.message.elements import (
 )
 from core.config.base import BaseConfig
 from core.constants import Secret
+from core.constants.path import assets_path, cache_path
 from core.exports import add_export
 from core.i18n import Locale
 from core.utils.joke import shuffle_joke as joke
@@ -123,14 +126,15 @@ class MessageChain:
         :return: 如果消息链不包含敏感信息返回 True，否则返回 False
         """
 
-        def unsafeprompt(name, secret, text):
-            return f'{name} contains unsafe text "{secret}": {text}'
+        def unsafeprompt(name: str) -> str:
+            # 命中的密钥与原文都不得写入日志，否则过滤失败反而会把凭据留存到日志中。
+            return f"{name} contains a value matching a configured secret; the message was blocked."
 
         def check_text(name: str, text: Any) -> bool:
             if text is None:
                 return True
-            if secret := Secret.check(str(text)):
-                Logger.warning(unsafeprompt(name, secret, text))
+            if Secret.check(str(text)):
+                Logger.warning(unsafeprompt(name))
                 return False
             return True
 
@@ -805,6 +809,26 @@ def _deserialize_i18n_messages(text: str, disable_joke: bool = False) -> Message
     return elements
 
 
+_KE_MEDIA_ROOTS = (cache_path, assets_path)
+
+
+def _ke_media_path_allowed(path: str) -> bool:
+    # KE 码可能由用户输入拼出，本地路径只接受运行时缓存与只读资源目录，远程地址由下载侧校验私网访问。
+    lowered = path.lower()
+    if lowered.startswith(("http://", "https://", "base64://", "data:")):
+        return True
+    if "://" in path:
+        return False
+    candidate = Path(path)
+    if not candidate.is_absolute():
+        candidate = assets_path.parent / candidate
+    try:
+        resolved = candidate.resolve()
+    except (OSError, RuntimeError):
+        return False
+    return any(resolved.is_relative_to(root) for root in _KE_MEDIA_ROOTS)
+
+
 def match_kecode(text: str, disable_joke: bool = False) -> MessageChain:
     """解析 KE 码格式的文本并转换为消息链。
 
@@ -883,7 +907,9 @@ def match_kecode(text: str, disable_joke: bool = False) -> MessageChain:
             elif element_type == "image":
                 path = parsed_params.get("path")
 
-                if path:
+                if path and not _ke_media_path_allowed(path):
+                    Logger.warning(f"Rejected KE image path outside the project directory: {path}")
+                elif path:
                     parse_url = urlparse(path)
 
                     if parse_url[0] == "file" or url_pattern.match(parse_url[1]):
@@ -915,16 +941,24 @@ def match_kecode(text: str, disable_joke: bool = False) -> MessageChain:
             elif element_type == "audio":
                 path = parsed_params.get("path")
 
-                if path:
+                if path and not _ke_media_path_allowed(path):
+                    Logger.warning(f"Rejected KE audio path outside the project directory: {path}")
+                elif path:
                     elements.append(AudioElement.assign(path))
 
             elif element_type == "video":
                 path = parsed_params.get("path")
 
-                if path:
+                if path and not _ke_media_path_allowed(path):
+                    Logger.warning(f"Rejected KE video path outside the project directory: {path}")
+                elif path:
                     elements.append(VideoElement.assign(path))
 
             elif element_type == "card":
+                pic_url = unquote(parsed_params["pic_url"]) if parsed_params.get("pic_url") is not None else None
+                if pic_url and not _ke_media_path_allowed(pic_url):
+                    Logger.warning(f"Rejected KE card image path outside the media directories: {pic_url}")
+                    pic_url = None
                 elements.append(
                     CardElement.assign(
                         title=unquote(parsed_params["title"]) if parsed_params.get("title") is not None else None,
@@ -934,7 +968,7 @@ def match_kecode(text: str, disable_joke: bool = False) -> MessageChain:
                             else None
                         ),
                         url=unquote(parsed_params["url"]) if parsed_params.get("url") is not None else None,
-                        pic_url=unquote(parsed_params["pic_url"]) if parsed_params.get("pic_url") is not None else None,
+                        pic_url=pic_url,
                     )
                 )
 

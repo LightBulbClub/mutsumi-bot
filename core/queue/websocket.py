@@ -6,7 +6,9 @@ import asyncio
 import hmac
 import ipaddress
 import math
+import os
 import socket
+import time
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
@@ -19,13 +21,34 @@ import uvicorn
 from fastapi import FastAPI, WebSocket
 from httpx_ws import AsyncWebSocketSession, WebSocketDisconnect, aconnect_ws
 
+from core.constants import PEER_SECRET_ENV
+
 from .errors import RpcProtocolError, RpcTimeoutError, RpcUnavailableError
 from .peer import PeerIdentity, PeerRecord, PeerRegistryBase, PeerSelector, PeerState
-from .transport import MAX_RPC_TRACEBACK_LENGTH, BatchSendResult, JsonValue, PROTOCOL_VERSION, RpcRequest, RpcResponse
-
+from .transport import (
+    DEFAULT_TIMEOUT_SECONDS,
+    MAX_RPC_TRACEBACK_LENGTH,
+    BatchSendResult,
+    JsonValue,
+    PROTOCOL_VERSION,
+    RpcRequest,
+    RpcResponse,
+)
 
 _PEER_STATES = frozenset({"starting", "ready", "maintenance", "draining", "stopped"})
 _RPC_CONTEXT_MARKER = "--- RPC request context ---"
+
+# Hub 侧协议上限。Peer 身份由对端自报，故其元数据不能无界占用 Hub 内存。
+MAX_PEER_METADATA_BYTES = 8192
+MAX_PEER_CAPABILITIES = 32
+MAX_PEER_CAPABILITY_LENGTH = 64
+MAX_PEER_SECRET_LENGTH = 256
+MAX_HUB_CONNECTIONS = 256
+MAX_HUB_DELIVERIES = 8192
+MAX_HUB_DELIVERIES_PER_SOURCE = 1024
+# 请求 deadline 至多延伸到全局执行上限之外的一段余量，避免远期时间戳长期占用投递状态；
+# 余量同时容纳多节点部署的时钟偏差。
+MAX_REQUEST_DEADLINE_HORIZON = DEFAULT_TIMEOUT_SECONDS + 300
 
 
 class WebSocketBackendError(RpcUnavailableError):
@@ -60,6 +83,7 @@ class WebSocketSettings:
     max_message_bytes: int = 1048576
     command_timeout: float = 10
     heartbeat_seconds: float = 15
+    peer_secret: str | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.mode, str):
@@ -93,8 +117,15 @@ class WebSocketSettings:
             value = getattr(self, field_name)
             if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
                 raise ValueError(f"JobQueue WebSocket {field_name} must be a positive finite duration")
-        if not self.token and not _is_loopback(parsed.hostname):
-            raise ValueError("A JobQueue WebSocket token is required for non-loopback connections")
+        if self.peer_secret is not None and (
+            not isinstance(self.peer_secret, str)
+            or not self.peer_secret
+            or len(self.peer_secret) > MAX_PEER_SECRET_LENGTH
+        ):
+            raise ValueError("JobQueue WebSocket peer secret must be a nonempty string of bounded length")
+        if not self.token:
+            # 内置 Hub 同样可能被同机任意进程访问，共享令牌不得留空。
+            raise ValueError("A JobQueue WebSocket token is required")
         if not _is_loopback(parsed.hostname) and parsed.scheme != "wss":
             raise ValueError("Remote JobQueue WebSocket connections must use wss")
         if mode == "embedded" and not _is_loopback(parsed.hostname):
@@ -136,6 +167,7 @@ class WebSocketSettings:
             queue_size=JobQueueConfig.jobqueue_websocket_queue_size,
             max_message_bytes=JobQueueConfig.jobqueue_websocket_max_message_bytes,
             command_timeout=JobQueueConfig.jobqueue_websocket_command_timeout,
+            peer_secret=os.environ.get(PEER_SECRET_ENV) or None,
         )
         if settings.bind_port == 0:
             raise ValueError("Configured JobQueue WebSocket URL port must be between 1 and 65535")
@@ -170,14 +202,20 @@ def _identity_from_wire(value: Any) -> PeerIdentity:
         raise WebSocketProtocolError("Peer identity contains an invalid role")
     if not isinstance(service, str) or not service or len(service) > 128:
         raise WebSocketProtocolError("Peer identity contains an invalid service")
-    if not isinstance(capabilities, list) or any(not isinstance(item, str) or not item for item in capabilities):
+    if (
+        not isinstance(capabilities, list)
+        or len(capabilities) > MAX_PEER_CAPABILITIES
+        or any(not isinstance(item, str) or not item or len(item) > MAX_PEER_CAPABILITY_LENGTH for item in capabilities)
+    ):
         raise WebSocketProtocolError("Peer identity contains invalid capabilities")
     if not isinstance(metadata, dict):
         raise WebSocketProtocolError("Peer identity metadata must be an object")
     try:
-        orjson.dumps(metadata)
+        encoded_metadata = orjson.dumps(metadata)
     except (TypeError, ValueError) as exc:
         raise WebSocketProtocolError("Peer identity metadata must be JSON serializable") from exc
+    if len(encoded_metadata) > MAX_PEER_METADATA_BYTES:
+        raise WebSocketProtocolError(f"Peer identity metadata exceeds the {MAX_PEER_METADATA_BYTES}-byte limit")
     return PeerIdentity(peer_id, role, service, node_id, tuple(capabilities), metadata)
 
 
@@ -339,6 +377,8 @@ def _request_from_wire(value: Any) -> RpcRequest:
         raise WebSocketProtocolError("RPC request contains an invalid method")
     if isinstance(deadline, bool) or not isinstance(deadline, (int, float)) or not math.isfinite(deadline):
         raise WebSocketProtocolError("RPC request contains an invalid deadline")
+    if deadline > time.time() + MAX_REQUEST_DEADLINE_HORIZON:
+        raise WebSocketProtocolError("RPC request deadline exceeds the supported horizon")
     if isinstance(version, bool) or not isinstance(version, int):
         raise WebSocketProtocolError("RPC request contains an invalid protocol version")
     if source_peer_id is not None and (not isinstance(source_peer_id, str) or not source_peer_id):
@@ -486,6 +526,7 @@ class _HubConnection:
     sequence: int = 0
     delivery_pending: int = 0
     sender_task: asyncio.Task[None] | None = None
+    peer_secret: str | None = None
 
     def enqueue(self, payload: bytes, *, control: bool) -> bool:
         if not control and self.delivery_pending >= self.delivery_limit:
@@ -507,12 +548,17 @@ class WebSocketHub:
     MAINTENANCE_LEASE_SECONDS = 600
     STOPPED_RETENTION_SECONDS = 86400
 
-    def __init__(self, settings: WebSocketSettings):
+    def __init__(self, settings: WebSocketSettings, allowed_peer_secrets: set[str] | frozenset[str] | None = None):
         self.settings = settings
         self.connections: dict[str, _HubConnection] = {}
         self.peers: dict[str, PeerRecord] = {}
         self.deliveries: dict[str, _HubDelivery] = {}
         self._route_cursors: dict[str, int] = {}
+        # 内置 Hub 由守护进程随进程一起启动，可据此把每个身份绑定到单独下发的凭据；
+        # 外部 Hub 无从获知这些凭据，只能沿用共享令牌。
+        self.allowed_peer_secrets = None if allowed_peer_secrets is None else frozenset(allowed_peer_secrets)
+        self._secret_bindings: dict[str, str] = {}
+        self._source_delivery_counts: dict[str, int] = {}
         self._lock = asyncio.Lock()
         self.app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
         self.app.add_api_websocket_route(settings.path, self._handle_websocket)
@@ -588,6 +634,8 @@ class WebSocketHub:
             self.peers.clear()
             self.deliveries.clear()
             self._route_cursors.clear()
+            self._secret_bindings.clear()
+            self._source_delivery_counts.clear()
         for connection in connections:
             try:
                 await connection.websocket.close(code=1001, reason="Hub shutting down")
@@ -639,6 +687,23 @@ class WebSocketHub:
         self._expire_deliveries_locked(now.timestamp())
         return expired
 
+    def _add_delivery_locked(self, delivery: _HubDelivery) -> None:
+        self.deliveries[delivery.request.task_id] = delivery
+        source = delivery.source_peer_id
+        self._source_delivery_counts[source] = self._source_delivery_counts.get(source, 0) + 1
+
+    def _drop_delivery_locked(self, task_id: str) -> _HubDelivery | None:
+        delivery = self.deliveries.pop(task_id, None)
+        if delivery is None:
+            return None
+        source = delivery.source_peer_id
+        remaining = self._source_delivery_counts.get(source, 0) - 1
+        if remaining > 0:
+            self._source_delivery_counts[source] = remaining
+        else:
+            self._source_delivery_counts.pop(source, None)
+        return delivery
+
     def _expire_deliveries_locked(self, now: float) -> None:
         envelope: JsonValue = {
             "rpc": PROTOCOL_VERSION,
@@ -651,7 +716,7 @@ class WebSocketHub:
         for task_id, delivery in list(self.deliveries.items()):
             if delivery.request.deadline > now:
                 continue
-            del self.deliveries[task_id]
+            self._drop_delivery_locked(task_id)
             if not delivery.request.expects_response:
                 continue
             source = self.connections.get(delivery.source_peer_id)
@@ -706,7 +771,7 @@ class WebSocketHub:
         for task_id, delivery in list(self.deliveries.items()):
             if delivery.target_peer_id != peer_id:
                 continue
-            del self.deliveries[task_id]
+            self._drop_delivery_locked(task_id)
             if not delivery.request.expects_response:
                 continue
             source = self.connections.get(delivery.source_peer_id)
@@ -722,6 +787,12 @@ class WebSocketHub:
         if self.connections.get(connection.peer_id) is not connection:
             return
         del self.connections[connection.peer_id]
+        if (
+            connection.peer_secret is not None
+            and self._secret_bindings.get(connection.peer_secret) == connection.peer_id
+        ):
+            # 解除绑定以便该进程断线重连；仍在线的重复身份已被握手阶段拒绝。
+            self._secret_bindings.pop(connection.peer_secret, None)
         record = self.peers.get(connection.peer_id)
         if record is not None and record.state != "stopped":
             record = replace(record, state="stopped", lease_until=datetime.now(UTC))
@@ -730,7 +801,7 @@ class WebSocketHub:
         self._fail_target_deliveries_locked(connection.peer_id, "Target process disconnected.")
         for task_id, delivery in list(self.deliveries.items()):
             if delivery.source_peer_id == connection.peer_id:
-                del self.deliveries[task_id]
+                self._drop_delivery_locked(task_id)
 
     @staticmethod
     async def _receive_payload(websocket: WebSocket) -> bytes | str:
@@ -746,6 +817,11 @@ class WebSocketHub:
         raise WebSocketProtocolError("Received an empty WebSocket data frame")
 
     async def _handle_websocket(self, websocket: WebSocket) -> None:
+        # Hub 只服务进程内 Peer，浏览器不会成为合法客户端；拒绝带 Origin 的握手即可排除
+        # 跨站 WebSocket 劫持，而 Origin 头无法被浏览器伪造。
+        if websocket.headers.get("origin"):
+            await websocket.close(code=1008, reason="Browser connections are not supported")
+            return
         await websocket.accept()
         if self._closing:
             await websocket.close(code=1012, reason="Hub is shutting down")
@@ -760,14 +836,31 @@ class WebSocketHub:
             if not isinstance(provided_token, str) or not hmac.compare_digest(provided_token, self.settings.token):
                 await websocket.close(code=1008, reason="Authentication failed")
                 return
+            provided_secret = hello.get("peer_secret")
+            if provided_secret is not None and (
+                not isinstance(provided_secret, str)
+                or not provided_secret
+                or len(provided_secret) > MAX_PEER_SECRET_LENGTH
+            ):
+                await websocket.close(code=1008, reason="Peer credential rejected")
+                return
+            if self.allowed_peer_secrets is not None and provided_secret not in self.allowed_peer_secrets:
+                await websocket.close(code=1008, reason="Peer credential rejected")
+                return
             identity = _identity_from_wire(hello.get("identity"))
-            shutting_down = False
+            rejection: tuple[int, str] | None = None
             async with self._lock:
                 if self._closing:
-                    shutting_down = True
+                    rejection = (1012, "Hub is shutting down")
                 elif identity.peer_id in self.connections:
-                    await websocket.close(code=1008, reason="Peer ID is already connected")
-                    return
+                    rejection = (1008, "Peer ID is already connected")
+                elif len(self.connections) >= MAX_HUB_CONNECTIONS:
+                    rejection = (1013, "Hub connection capacity is exhausted")
+                elif (
+                    self.allowed_peer_secrets is not None
+                    and self._secret_bindings.get(provided_secret, identity.peer_id) != identity.peer_id
+                ):
+                    rejection = (1008, "Peer credential is already in use")
                 else:
                     connection = _HubConnection(
                         identity.peer_id,
@@ -776,10 +869,14 @@ class WebSocketHub:
                             maxsize=self.settings.queue_size + max(16, self.settings.queue_size // 10)
                         ),
                         self.settings.queue_size,
+                        peer_secret=provided_secret,
                     )
                     self.connections[identity.peer_id] = connection
-            if shutting_down:
-                await websocket.close(code=1012, reason="Hub is shutting down")
+                    if self.allowed_peer_secrets is not None:
+                        self._secret_bindings[provided_secret] = identity.peer_id
+            if rejection is not None:
+                # 关闭握手会等待对端回应，须在释放全局锁之后执行。
+                await websocket.close(code=rejection[0], reason=rejection[1])
                 return
             await websocket.send_bytes(
                 _encode_frame(
@@ -830,8 +927,13 @@ class WebSocketHub:
         except (WebSocketProtocolError, ValueError, TypeError) as exc:
             response = {"type": "command_result", "id": command_id, "ok": False, "error": str(exc)}
         async with self._lock:
-            if not self._enqueue_frame_locked(connection, response):
+            queued = self._enqueue_frame_locked(connection, response)
+        if not queued:
+            # 关闭握手会等待对端回应，须在释放全局锁之后执行。
+            try:
                 await connection.websocket.close(code=1013, reason="Outbound queue is full")
+            except RuntimeError:
+                pass
 
     def _execute_command_locked(self, connection: _HubConnection, operation: str, frame: dict[str, Any]) -> Any:
         self._expire_locked()
@@ -931,8 +1033,14 @@ class WebSocketHub:
                 if target_connection is None:
                     rejected[request.task_id] = "The selected WebSocket peer is disconnected."
                     continue
+                if len(self.deliveries) >= MAX_HUB_DELIVERIES:
+                    rejected[request.task_id] = "JobQueue Hub delivery capacity is exhausted."
+                    continue
+                if self._source_delivery_counts.get(connection.peer_id, 0) >= MAX_HUB_DELIVERIES_PER_SOURCE:
+                    rejected[request.task_id] = "This peer has too many outstanding JobQueue deliveries."
+                    continue
                 delivery = _HubDelivery(request, connection.peer_id, target.peer_id)
-                self.deliveries[request.task_id] = delivery
+                self._add_delivery_locked(delivery)
                 wire_request = _fit_request_tracebacks(
                     [replace(request, target=target.peer_id)],
                     self.settings.max_message_bytes,
@@ -942,7 +1050,7 @@ class WebSocketHub:
                     {"type": "request", "request": _request_to_wire(wire_request)},
                     control=False,
                 ):
-                    del self.deliveries[request.task_id]
+                    self._drop_delivery_locked(request.task_id)
                     rejected[request.task_id] = "The target WebSocket peer is applying backpressure."
                     continue
                 accepted.append(request.task_id)
@@ -954,7 +1062,7 @@ class WebSocketHub:
             for task_id in task_ids:
                 delivery = self.deliveries.get(task_id)
                 if delivery is not None and delivery.source_peer_id == connection.peer_id:
-                    del self.deliveries[task_id]
+                    self._drop_delivery_locked(task_id)
             return True
         raise WebSocketProtocolError(f"Unsupported JobQueue command: {operation}")
 
@@ -1001,7 +1109,7 @@ class WebSocketHub:
                 return
             if delivery.target_peer_id != connection.peer_id:
                 raise WebSocketProtocolError("A peer may only respond to requests delivered to itself")
-            del self.deliveries[response.task_id]
+            self._drop_delivery_locked(response.task_id)
             if not delivery.request.expects_response:
                 return
             source = self.connections.get(delivery.source_peer_id)
@@ -1064,6 +1172,7 @@ class _WebSocketConnection:
                     "type": "hello",
                     "protocol": PROTOCOL_VERSION,
                     "token": self.settings.token,
+                    "peer_secret": self.settings.peer_secret,
                     "identity": _identity_to_wire(identity),
                 }
             )
@@ -1353,9 +1462,11 @@ class WebSocketJobQueueBackend:
         await self.connection.close()
 
 
-async def run_websocket_hub(stop_event=None, ready_event=None) -> None:
+async def run_websocket_hub(
+    stop_event=None, ready_event=None, allowed_peer_secrets: set[str] | frozenset[str] | None = None
+) -> None:
     settings = WebSocketSettings.from_config()
-    hub = WebSocketHub(settings)
+    hub = WebSocketHub(settings, allowed_peer_secrets)
     await hub.start()
     if ready_event is not None:
         ready_event.set()
@@ -1371,8 +1482,10 @@ async def run_websocket_hub(stop_event=None, ready_event=None) -> None:
         await hub.close()
 
 
-def run_websocket_hub_process(stop_event=None, ready_event=None) -> None:
-    asyncio.run(run_websocket_hub(stop_event, ready_event))
+def run_websocket_hub_process(
+    stop_event=None, ready_event=None, allowed_peer_secrets: set[str] | frozenset[str] | None = None
+) -> None:
+    asyncio.run(run_websocket_hub(stop_event, ready_event, allowed_peer_secrets))
 
 
 if __name__ == "__main__":

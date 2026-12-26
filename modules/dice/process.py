@@ -1,3 +1,4 @@
+import ast
 import math
 from typing import Any, cast
 
@@ -27,25 +28,47 @@ dice_patterns = [
     r"([\(\)])",
 ]
 
+
+def _bounded(func):
+    # 阶乘与组合在参数较大时会长时间占用 CPU，且结果体积随参数线性膨胀。
+    def call(*args: int) -> int:
+        if any(isinstance(arg, int) and abs(arg) > 1000 for arg in args):
+            raise ValueError("{I18N:dice.message.error.value.too_large}")
+        return func(*args)
+
+    return call
+
+
+MAX_POWER_RESULT_BITS = 100_000
+
+
+def _bounded_power(base, exponent):
+    if isinstance(base, int) and isinstance(exponent, int) and exponent >= 0 and abs(base) > 1:
+        if exponent * abs(base).bit_length() > MAX_POWER_RESULT_BITS:
+            raise ValueError("{I18N:dice.message.error.value.too_large}")
+    return base**exponent
+
+
 math_funcs = {
     "abs": abs,
     "ceil": math.ceil,
-    "comb": math.comb,
+    "comb": _bounded(math.comb),
     "exp": math.exp,
     "fabs": math.fabs,
-    "factorial": math.factorial,
+    "factorial": _bounded(math.factorial),
     "fmod": math.fmod,
     "floor": math.floor,
-    "gcd": math.gcd,
-    "lcm": math.lcm,
+    "gcd": _bounded(math.gcd),
+    "lcm": _bounded(math.lcm),
     "log": math.log,
-    "perm": math.perm,
+    "perm": _bounded(math.perm),
     "pow": math.pow,
     "sqrt": math.sqrt,
 }
 
 se = SimpleEval()
 se.functions.update(cast(Any, math_funcs))
+se.operators[ast.Pow] = _bounded_power
 
 
 async def process_expression(msg: Bot.MessageSession, expr: str, dc: int | None):

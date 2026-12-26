@@ -51,6 +51,9 @@ async def _inbound_gate(ctx: "Bot.ParserHookContext"):
     if target_union_info and info.sender_id in target_union_info.list_peer_bots(info.target_id):
         Logger.debug(f"Ignored message from another client: {info.sender_id}")
         return ctx.Stop(scope=ctx.StopScope.MESSAGE)
+    if CoreConfig.enable_tos and target_union_info and target_union_info.blocked:
+        Logger.debug(f"Ignored message to blocked target: {info.target_id}")
+        return ctx.Stop(scope=ctx.StopScope.MESSAGE)
 
     if sender_info and sender_info.blocked and not (sender_info.trusted or sender_info.superuser):
         return ctx.Stop(scope=ctx.StopScope.MESSAGE)

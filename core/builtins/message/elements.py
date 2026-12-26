@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import html
 import mimetypes
@@ -21,15 +22,20 @@ from attrs import define
 from filetype import filetype
 from tenacity import retry, stop_after_attempt
 
+from core.config.core import CoreConfig
 from core.config.network import proxy, ssl_verify
 from core.i18n import safe_strftime
 from core.logger import Logger
 from core.utils.cache import random_cache_path
+from core.utils.http import private_ip_check
 from core.utils.timezone import core_offset_text, core_tz
 
 if TYPE_CHECKING:
     from core.builtins.session.info import SessionInfo
     from core.builtins.types import MessageElement
+
+
+MAX_IMAGE_DOWNLOAD_BYTES = 32 * 1024 * 1024
 
 
 class BaseElement:
@@ -441,6 +447,7 @@ class ImageElement(BaseElement):
         :return: ImageElement 实例
         """
         need_get = False
+        extension: str | None = None
         if isinstance(path, PILImage.Image):
             image_format = (path.format or "PNG").upper()
             extension = {
@@ -510,17 +517,21 @@ class ImageElement(BaseElement):
         :raise ValueError: 响应状态码异常或下载到的内容并非图片。
         """
         url = self.path
+        # 与 core.utils.http 的请求一致：默认拒绝解析到内网与保留地址的主机。
+        if not CoreConfig.allow_request_private_ip:
+            await private_ip_check(url)
         async with httpx.AsyncClient(proxy=proxy, verify=ssl_verify) as client:
             resp = await client.get(url, timeout=20.0, headers=self.headers)
             resp.raise_for_status()
             raw = resp.content
+            if len(raw) > MAX_IMAGE_DOWNLOAD_BYTES:
+                raise ValueError(f"Image fetched from {url} exceeds the {MAX_IMAGE_DOWNLOAD_BYTES}-byte limit.")
             # 自动识别图片格式，识别失败的响应体（如 JS、HTML）不应写入缓存
             kind = filetype.match(raw)
             if not kind:
                 raise ValueError(f"Content fetched from {url} is not a recognized image file.")
             img_path = random_cache_path(kind.extension)
-            with open(img_path, "wb+") as image_cache:
-                image_cache.write(raw)
+            await asyncio.to_thread(Path(img_path).write_bytes, raw)
             return img_path
 
     async def get_base64(self, mime: bool = False) -> str:
@@ -531,8 +542,11 @@ class ImageElement(BaseElement):
         """
         file = await self.get()
 
-        with open(file, "rb") as f:
-            img_b64 = base64.b64encode(f.read()).decode("UTF-8")
+        def _read_base64(path: str) -> str:
+            with open(path, "rb") as f:
+                return base64.b64encode(f.read()).decode("UTF-8")
+
+        img_b64 = await asyncio.to_thread(_read_base64, file)
         self.cached_b64 = img_b64
         # Logger.debug(f"ImageElement: Cached base64 for {file}")
 
@@ -837,7 +851,7 @@ class ActionTextElement(BaseElement):
         text = cast(PlainElement, resolved.text).text
         if self.quote_on_fallback:
             text = session_info.locale.t("message.quotes", msg=text) if session_info else f'"{text}"'
-        show = cast(PlainElement, resolved.show).text if (resolved.show and self.show_on_fallback) else ""
+        show = cast(PlainElement, resolved.show).text if (resolved.show is not None and self.show_on_fallback) else ""
         if not show:
             return PlainElement.assign(text)
         if session_info:

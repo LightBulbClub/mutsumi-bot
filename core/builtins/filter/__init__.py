@@ -21,6 +21,130 @@ MAX_FILTER_FILE_BYTES = 1024 * 1024
 _CATEGORY_NAME_PATTERN = re.compile(r"^[0-9A-Za-z_-]{1,64}$")
 
 _write_lock = threading.Lock()
+_compiled_rules: tuple[tuple[str, str, re.Pattern], ...] | None = None
+_compiled_rules_version = -1
+_compiled_rules_source: dict | None = None
+_compile_lock = threading.Lock()
+
+
+class _TrackedList(list[str]):
+    """词条列表；原地修改同样会递增规则版本。"""
+
+    __slots__ = ("_on_change",)
+
+    def __init__(self, values, on_change):
+        super().__init__(values)
+        self._on_change = on_change
+
+    def _changed(self) -> None:
+        self._on_change()
+
+    def append(self, value):
+        super().append(value)
+        self._changed()
+
+    def extend(self, values):
+        super().extend(values)
+        self._changed()
+
+    def insert(self, index, value):
+        super().insert(index, value)
+        self._changed()
+
+    def remove(self, value):
+        super().remove(value)
+        self._changed()
+
+    def pop(self, index=-1):
+        value = super().pop(index)
+        self._changed()
+        return value
+
+    def clear(self):
+        super().clear()
+        self._changed()
+
+    def sort(self, *args, **kwargs):
+        super().sort(*args, **kwargs)
+        self._changed()
+
+    def reverse(self):
+        super().reverse()
+        self._changed()
+
+    def __setitem__(self, key, value):
+        super().__setitem__(key, value)
+        self._changed()
+
+    def __delitem__(self, key):
+        super().__delitem__(key)
+        self._changed()
+
+    def __iadd__(self, values):
+        super().__iadd__(values)
+        self._changed()
+        return self
+
+    def __imul__(self, value):
+        super().__imul__(value)
+        self._changed()
+        return self
+
+
+class _RulesDict(dict[str, list[str]]):
+    """在内容变更时递增版本，供编译缓存判断是否需要重建。"""
+
+    version = 0
+
+    def __init__(self, initial=None):
+        super().__init__()
+        if initial:
+            self.update(initial)
+
+    def _touch(self) -> None:
+        self.version += 1
+
+    def _wrap(self, value) -> list[str]:
+        if isinstance(value, _TrackedList) and value._on_change == self._touch:
+            return value
+        return _TrackedList(value, self._touch)
+
+    def __setitem__(self, key, value) -> None:
+        super().__setitem__(key, self._wrap(value))
+        self._touch()
+
+    def __delitem__(self, key) -> None:
+        super().__delitem__(key)
+        self._touch()
+
+    def clear(self) -> None:
+        super().clear()
+        self._touch()
+
+    def update(self, *args, **kwargs) -> None:
+        for key, value in dict(*args, **kwargs).items():
+            super().__setitem__(key, self._wrap(value))
+        self._touch()
+
+    def pop(self, *args):
+        result = super().pop(*args)
+        self._touch()
+        return result
+
+    def popitem(self):
+        result = super().popitem()
+        self._touch()
+        return result
+
+    def setdefault(self, key, default=None):
+        if key not in self:
+            super().__setitem__(key, self._wrap(default))
+        self._touch()
+        return self[key]
+
+    def __ior__(self, other):
+        self.update(other)
+        return self
 
 
 class FilterWordError(ValueError):
@@ -61,14 +185,18 @@ def _load_badword_rules() -> dict[str, list[str]]:
     return {f"local_{name}": words for name, words in list_categories().items() if words}
 
 
-badword_rules = _load_badword_rules()
+badword_rules = _RulesDict(_load_badword_rules())
 
 
 def reload_filter_words() -> dict[str, list[str]]:
     """重新读取词库并原地替换已加载规则，供写入后立即生效。"""
+    global _compiled_rules, _compiled_rules_source
     rules = _load_badword_rules()
-    badword_rules.clear()
-    badword_rules.update(rules)
+    with _compile_lock:
+        badword_rules.clear()
+        badword_rules.update(rules)
+        _compiled_rules = None
+        _compiled_rules_source = None
     return badword_rules
 
 
@@ -188,32 +316,51 @@ def delete_filter_category(category: str) -> bool:
     return True
 
 
+def _compiled_badword_rules() -> tuple[tuple[str, str, re.Pattern], ...]:
+    """取得预编译的匹配规则，规则集变更时自动重建。"""
+    global _compiled_rules, _compiled_rules_version, _compiled_rules_source
+    with _compile_lock:
+        source = badword_rules
+        version = getattr(source, "version", None)
+        if (
+            _compiled_rules is not None
+            and version is not None
+            and source is _compiled_rules_source
+            and _compiled_rules_version == version
+        ):
+            return _compiled_rules
+
+        seen: set[str] = set()
+        tasks: list[tuple[str, str, re.Pattern]] = []
+        for label, words in badword_rules.items():
+            for word in words:
+                value = str(word).strip()
+                if not value or value in seen:
+                    continue
+                seen.add(value)
+                tasks.append((value, label, re.compile(re.escape(value))))
+
+        # 长关键词优先，避免短关键词抢先占用匹配区间。
+        tasks.sort(key=lambda item: len(item[0]), reverse=True)
+        _compiled_rules = tuple(tasks)
+        _compiled_rules_version = version
+        _compiled_rules_source = source
+        return _compiled_rules
+
+
 def _find_badword_matches(content: str) -> list[tuple[int, int, str]]:
-    replace_tasks: list[tuple[str, str]] = []
-    seen: set[str] = set()
-
-    for label, words in badword_rules.items():
-        for word in words:
-            word = str(word).strip()
-
-            if not word or word in seen:
-                continue
-
-            seen.add(word)
-            replace_tasks.append((word, label))
-
-    # 长关键词优先，避免短关键词抢先占用匹配区间。
-    replace_tasks.sort(key=lambda item: len(item[0]), reverse=True)
+    replace_tasks = _compiled_badword_rules()
+    if not replace_tasks or not content:
+        return []
 
     protected_intervals = get_protected_intervals(content)
 
     matches: list[tuple[int, int, str]] = []
     replaced_intervals: list[tuple[int, int]] = []
+    reasons: dict[str, str] = {}
 
-    for word, label in replace_tasks:
-        reason = str(I18NContext("check.redacted", reason=label))
-
-        for match in re.finditer(re.escape(word), content):
+    for _word, label, pattern in replace_tasks:
+        for match in pattern.finditer(content):
             start, end = match.start(), match.end()
 
             # 命中 AT / I18N / KE 结构部分时跳过
@@ -226,6 +373,9 @@ def _find_badword_matches(content: str) -> list[tuple[int, int, str]]:
             ):
                 continue
 
+            reason = reasons.get(label)
+            if reason is None:
+                reason = reasons[label] = str(I18NContext("check.redacted", reason=label))
             matches.append((start, end, reason))
             replaced_intervals.append((start, end))
 

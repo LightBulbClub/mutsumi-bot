@@ -1,3 +1,4 @@
+import asyncio
 import traceback
 
 import orjson
@@ -40,24 +41,29 @@ search_web_desc = {
 }
 
 
+def _search_sync(query: str, search_results: int) -> list[dict]:
+    results = []
+    with DDGS(proxy=proxy) as ddgs:
+        for r in ddgs.text(
+            query,
+            region="wt-wt",
+            safesearch="on",
+            max_results=search_results,
+        ):
+            results.append(
+                {
+                    "title": r["title"],
+                    "url": r["href"],
+                    "snippet": r["body"],
+                }
+            )
+    return results
+
+
 async def search_web(query: str, search_results: int = 10):
     try:
-        results = []
-
-        with DDGS(proxy=proxy) as ddgs:
-            for r in ddgs.text(
-                query,
-                region="wt-wt",
-                safesearch="on",
-                max_results=search_results,
-            ):
-                results.append(
-                    {
-                        "title": r["title"],
-                        "url": r["href"],
-                        "snippet": r["body"],
-                    }
-                )
+        # ddgs 是同步客户端，放在事件循环内会阻塞全部会话。
+        results = await asyncio.to_thread(_search_sync, query, search_results)
         if len(results) == 0:
             return "No results found."
 

@@ -10,18 +10,21 @@ from core.utils.cache import random_cache_path
 from core.utils.http import post_url
 from core.utils.image_table import ImageTable, image_table_render
 
+# Pre-compiled regex patterns for markdown parsing
+_CODE_BLOCK_RE = re.compile(r"```(\w*)\n([\s\S]*?)\n```")
+_LATEX_BLOCK_RE = re.compile(r"\$\$([\s\S]*?)\$\$")
+_TABLE_RE = re.compile(r"(?:\|.*\|\n)+\|(?:[-:| ]+)\|\n(?:\|.*\|\n)+")
+_TEXT_SPLIT_RE = re.compile(r"(```[\s\S]*?```|\$\$[\s\S]*?\$\$|(?:\|.*\|\n)+\|(?:[-:| ]+)\|\n(?:\|.*\|\n)+)")
+_REF_PATTERN = re.compile(r"\[ref:([^>]+?)\]")
+_REDACTED_PATTERN = re.compile(r"\{I18N:check\.redacted,reason=(.*?)\}")
+
 
 def parse_markdown(md: str) -> list[dict[str, Any]]:
-    code_block_pattern = r"```(\w*)\n([\s\S]*?)\n```"  # 代码块
-    latex_pattern = r"\$\$([\s\S]*?)\$\$"  # 块级 LaTeX
-    table_pattern = r"(?:\|.*\|\n)+\|(?:[-:| ]+)\|\n(?:\|.*\|\n)+"  # Markdown 表格
     # 先分块
-    text_split_pattern = r"(```[\s\S]*?```|\$\$[\s\S]*?\$\$|(?:\|.*\|\n)+\|(?:[-:| ]+)\|\n(?:\|.*\|\n)+)"
-
     blocks: list[dict[str, Any]] = []
     last_end = 0
 
-    for match in re.finditer(text_split_pattern, md):
+    for match in _TEXT_SPLIT_RE.finditer(md):
         start, end = match.span()
         content = match.group(0)
 
@@ -29,7 +32,7 @@ def parse_markdown(md: str) -> list[dict[str, Any]]:
             blocks.append({"type": "text", "content": md[last_end:start]})
 
         if content.startswith("```"):
-            code_match = re.match(code_block_pattern, content)
+            code_match = _CODE_BLOCK_RE.match(content)
             if code_match:
                 language = code_match.group(1)
                 code = code_match.group(2).strip()
@@ -40,11 +43,11 @@ def parse_markdown(md: str) -> list[dict[str, Any]]:
                     blocks.append({"type": "text", "content": f"```\n{code}\n```"})
 
         elif content.startswith("$$"):
-            latex_match = re.match(latex_pattern, content)
+            latex_match = _LATEX_BLOCK_RE.match(content)
             if latex_match:
                 blocks.append({"type": "latex", "content": latex_match.group(1).strip()})
 
-        elif re.match(table_pattern, content):
+        elif _TABLE_RE.match(content):
             blocks.append({"type": "table", "content": content.strip()})
 
         last_end = end
@@ -56,7 +59,6 @@ def parse_markdown(md: str) -> list[dict[str, Any]]:
 
 
 def format_refs(session: Bot.MessageSession, text: str) -> str:
-    ref_pattern = re.compile(r"\[ref:([^>]+?)\]")
     urls: list[str] = []
 
     def safe_quote_url(url: str) -> str:
@@ -73,7 +75,7 @@ def format_refs(session: Bot.MessageSession, text: str) -> str:
             urls.append(url)
         return f"[{urls.index(url) + 1}]"
 
-    text = ref_pattern.sub(_replace, text)
+    text = _REF_PATTERN.sub(_replace, text)
 
     if urls:
         text += "\n\n"
@@ -86,7 +88,7 @@ def format_refs(session: Bot.MessageSession, text: str) -> str:
 
 
 def process_redacted(text: str) -> str:
-    return re.sub(r"\{I18N:check\.redacted,reason=(.*?)\}", r"[REDACTED:\1]", text)
+    return _REDACTED_PATTERN.sub(r"[REDACTED:\1]", text)
 
 
 def generate_latex(formula: str):

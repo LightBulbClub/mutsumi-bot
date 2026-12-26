@@ -4,6 +4,7 @@ import asyncio
 import importlib
 import os
 import tempfile
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import orjson
@@ -146,6 +147,10 @@ async def _test_websocket_entry_binds_source_context() -> bool:
         def __init__(self):
             self.accepted = False
             self.received = False
+            self.headers = {}
+            self.query_params = {}
+            self.cookies = {}
+            self.client = SimpleNamespace(host="127.0.0.1")
 
         async def accept(self):
             self.accepted = True
@@ -199,6 +204,10 @@ async def _test_latest_disconnect_restores_previous_websocket() -> bool:
         def __init__(self):
             self.accepted = asyncio.Event()
             self.disconnect = asyncio.Event()
+            self.headers = {}
+            self.query_params = {}
+            self.cookies = {}
+            self.client = SimpleNamespace(host="127.0.0.1")
 
         async def accept(self):
             self.accepted.set()

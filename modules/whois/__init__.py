@@ -1,3 +1,4 @@
+import asyncio
 from datetime import UTC
 
 from whois import whois
@@ -26,7 +27,8 @@ async def _(msg: Bot.MessageSession, domain: str):
 
 async def get_whois(msg: Bot.MessageSession, domain: str):
     try:
-        info = whois(domain)
+        # python-whois 为同步套接字客户端，须放到线程池，避免阻塞事件循环。
+        info = await asyncio.to_thread(whois, domain)
         Logger.debug(str(info))
 
         domain_name = info.get("domain_name")

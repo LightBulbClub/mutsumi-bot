@@ -257,7 +257,11 @@ async def _apply_abuse(msg, reason: str):
         return
     if _warning_counts() >= 1 and not msg.check_super_user():
         await abuse_warn_target(msg, reason)
-        temp_ban_counter[sender_scope_key(msg)] = {"count": 1, "ts": time.time()}
+        temp_ban_counter[sender_scope_key(msg)] = ExpiringTempDict(
+            exp=_temp_ban_time(),
+            data={"count": 1, "ts": time.time()},
+            root=False,
+        )
         return
     await _send_generic_abuse_error(msg, reason)
 

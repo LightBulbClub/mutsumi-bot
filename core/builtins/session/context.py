@@ -32,7 +32,7 @@ class ContextManager(ABC):
     context_marks_active: dict[str, int] = {}
 
     @classmethod
-    def add_context(cls, session_info: SessionInfo, context: Any):
+    def add_context(cls, session_info: SessionInfo, context: Any) -> None:
         """
         为会话添加上下文。
 
@@ -67,7 +67,7 @@ class ContextManager(ABC):
             del cls.context_marks_active[session_id]
 
     @classmethod
-    def del_context(cls, session_info: SessionInfo):
+    def del_context(cls, session_info: SessionInfo) -> None:
         """删除会话的上下文。
 
         :param session_info: 会话信息对象
@@ -84,7 +84,7 @@ class ContextManager(ABC):
             Logger.trace(f"Context for session {session_id} deleted.")
 
     @classmethod
-    def hold_context(cls, session_info: SessionInfo):
+    def hold_context(cls, session_info: SessionInfo) -> None:
         """保持会话的上下文。
 
         :param session_info: 会话信息对象
@@ -100,7 +100,7 @@ class ContextManager(ABC):
             Logger.trace(f"Context for session {session_info.session_id} is now held.")
 
     @classmethod
-    def release_context(cls, session_info: SessionInfo):
+    def release_context(cls, session_info: SessionInfo) -> None:
         """释放会话的上下文保持。
 
         :param session_info: 会话信息对象

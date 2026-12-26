@@ -185,7 +185,7 @@ def truncate_text(text: str, length: int, suffix: str = "...") -> str:
     :param suffix: 截断后添加的后缀。
     """
     count = 0
-    result = []
+    result: list[str] = []
 
     for char in text:
         count += 1 if ord(char) < 0x7F else 2
@@ -282,9 +282,8 @@ def generate_progress_bar(
     :param precision: 百分比小数点精度。
     :returns: 类似 `[███████░░░] 75.0%` 的文本进度条。
     """
-    if total == 0:
-        percent = 0
-    else:
+    percent: float = 0
+    if total != 0:
         percent = current / total
 
     filled_length = int(round(length * percent))

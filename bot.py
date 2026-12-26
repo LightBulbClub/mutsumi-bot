@@ -11,6 +11,7 @@ import asyncio
 import importlib
 import multiprocessing
 import os
+import secrets
 import shutil
 import sys
 import time
@@ -245,9 +246,16 @@ def bootstrap_readonly_child():
     bootstrap_config()
 
 
-def go(bot_name: str, subprocess: bool = False, binary_mode: bool = False):
+def go(bot_name: str, subprocess: bool = False, binary_mode: bool = False, peer_secret: str | None = None):
     bootstrap_readonly_child()
-    from core.constants import Info
+    from core.constants import Info, PEER_SECRET_ENV
+
+    # 凭据随 Process 参数传入并在子进程内写入环境：forkserver 会快照父进程环境，
+    # 逐个子进程使用不同值只能走参数。
+    if peer_secret:
+        os.environ[PEER_SECRET_ENV] = peer_secret
+    else:
+        os.environ.pop(PEER_SECRET_ENV, None)
 
     Logger.info(f"[{bot_name}] Here we go!")
     Info.subprocess = subprocess
@@ -268,20 +276,28 @@ def server_go(
     binary_mode: bool = False,
     daemon_pid: int | None = None,
     hub_pid: int | None = None,
+    peer_secret: str | None = None,
 ):
     bootstrap_readonly_child()
+    from core.constants import PEER_SECRET_ENV
+
+    if peer_secret:
+        os.environ[PEER_SECRET_ENV] = peer_secret
+    else:
+        os.environ.pop(PEER_SECRET_ENV, None)
+
     # Server 依赖树（尤其 WebRender）只应由 Server 子进程加载，守护进程不需要保留一份。
     from core.server.run import run_async
 
     run_async(subprocess, binary_mode, stop_event, daemon_pid, hub_pid)
 
 
-def jobqueue_hub_go(stop_event, ready_event):
+def jobqueue_hub_go(stop_event, ready_event, allowed_peer_secrets=None):
     """在独立子进程中运行内置 WebSocket JobQueue Hub。"""
     bootstrap_readonly_child()
     from core.queue.websocket import run_websocket_hub_process
 
-    run_websocket_hub_process(stop_event, ready_event)
+    run_websocket_hub_process(stop_event, ready_event, allowed_peer_secrets)
 
 
 binary_mode = not sys.argv[0].endswith(".py")
@@ -307,6 +323,11 @@ async def run_bot():
     # 参数传递而非环境变量：forkserver 于首个子进程启动时快照环境，后续改动不再生效。
     hub_pid = None
 
+    bots_list = [p.name for p in bots_path.iterdir() if p.is_dir() and not p.name.startswith("_")]
+
+    # 每个 Peer 子进程使用独立凭据，内置 Hub 据此把连接绑定到具体进程；共享令牌之外多一层身份约束。
+    peer_secrets = {name: secrets.token_hex(32) for name in [*bots_list, "server"]}
+
     if JobQueueConfig.jobqueue_backend.strip().lower() == "websocket":
         from core.queue.websocket import WebSocketSettings
 
@@ -319,7 +340,7 @@ async def run_bot():
         hub_ready_event = mp.Event()
         hub_process = mp.Process(
             target=jobqueue_hub_go,
-            args=(jobqueue_hub_stop_event, hub_ready_event),
+            args=(jobqueue_hub_stop_event, hub_ready_event, frozenset(peer_secrets.values())),
             name="jobqueue-hub",
             daemon=True,
         )
@@ -357,6 +378,7 @@ async def run_bot():
                 bot_name,
                 True,
                 binary_mode,
+                peer_secrets.get(bot_name),
             ),
             name=bot_name,
             daemon=True,
@@ -364,7 +386,6 @@ async def run_bot():
         p.start()
         processes.append(p)
 
-    bots_list = [p.name for p in bots_path.iterdir() if p.is_dir() and not p.name.startswith("_")]
     disabled_bots.clear()
 
     for t in CFGManager.iter_tables():
@@ -380,7 +401,7 @@ async def run_bot():
     for bl in bots_list:
         if bl in disabled_bots:
             continue
-        p = mp.Process(target=go, args=(bl, True, binary_mode), name=bl, daemon=True)
+        p = mp.Process(target=go, args=(bl, True, binary_mode, peer_secrets.get(bl)), name=bl, daemon=True)
         p.start()
         processes.append(p)
 
@@ -388,7 +409,7 @@ async def run_bot():
     server_stop_event = mp.Event()
     server_process = mp.Process(
         target=server_go,
-        args=(server_stop_event, True, binary_mode, os.getpid(), hub_pid),
+        args=(server_stop_event, True, binary_mode, os.getpid(), hub_pid, peer_secrets.get("server")),
         name="server",
         daemon=True,
     )

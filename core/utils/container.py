@@ -46,7 +46,7 @@ class TokenBucket:
 
 
 class ExpiringTempDict:
-    __slots__ = ("exp", "ts", "data", "_lock", "__weakref__")
+    __slots__ = ("exp", "ts", "data", "_root", "_lock", "__weakref__")
 
     # 存弱引用：登记表只为定期清理服务，若持强引用则任何登记过的容器都永远无法被回收，
     # 冷却、绑定码这类按「场景 × 键」不断新建的容器会让它无上限增长。
@@ -60,6 +60,7 @@ class ExpiringTempDict:
             ts = time.time()
         self.ts = float(ts)
         self.data = data or {}
+        self._root = root
         self._lock = threading.RLock()
         if root:
             with self._registry_lock:
@@ -75,20 +76,21 @@ class ExpiringTempDict:
         return len(self.data)
 
     def __getitem__(self, key: str):
-        if key not in self.data:
-            self.data[key] = ExpiringTempDict(exp=self.exp, root=False)
+        with self._lock:
+            if key not in self.data:
+                self.data[key] = ExpiringTempDict(exp=self.exp, root=False)
 
-        v = self.data[key]
-        if isinstance(v, ExpiringTempDict):
-            if v.is_expired():
-                v.clear()
-                v.refresh()
+            v = self.data[key]
+            if isinstance(v, ExpiringTempDict):
+                if v.is_expired():
+                    v.clear()
+                    v.refresh()
+                return v
+
+            if self.is_expired():
+                return None
+
             return v
-
-        if self.is_expired():
-            return None
-
-        return v
 
     def __setitem__(self, key: str, value: Any):
         with self._lock:
@@ -114,18 +116,23 @@ class ExpiringTempDict:
         now = now or time.time()
 
         with self._lock:
-            if not self.is_expired(now):
-                to_delete = []
-                for k, v in self.data.items():
-                    if isinstance(v, ExpiringTempDict):
-                        if v.clear_expired(now):
-                            to_delete.append(k)
+            expired = self.is_expired(now)
+            if expired and not self._root:
+                # 嵌套容器自身过期即整体失效，由外层直接移除；空容器同样在此回收。
+                return True
 
-                for k in to_delete:
-                    del self.data[k]
-                return False
+            to_delete = []
+            for k, v in self.data.items():
+                if isinstance(v, ExpiringTempDict):
+                    if v.clear_expired(now):
+                        to_delete.append(k)
+                elif expired:
+                    # 根容器的标量条目随根时间戳过期；嵌套条目仍按各自时间戳判断。
+                    to_delete.append(k)
 
-            return len(self.data) == 0
+            for k in to_delete:
+                del self.data[k]
+            return False
 
     @classmethod
     async def clear_all(cls, now: float | None = None):
@@ -147,9 +154,9 @@ class ExpiringTempDict:
             except Exception:
                 pass
 
-    def to_dict(self) -> dict:
+    def to_dict(self) -> dict[str, Any]:
         with self._lock:
-            result = {}
+            result: dict[str, Any] = {}
             for k, v in self.data.items():
                 if isinstance(v, ExpiringTempDict):
                     result[k] = v.to_dict()
@@ -160,7 +167,7 @@ class ExpiringTempDict:
             return result
 
     @classmethod
-    def from_dict(cls, d: dict) -> "ExpiringTempDict":
+    def from_dict(cls, d: dict[str, Any]) -> "ExpiringTempDict":
         obj = cls(ts=d.get("_ts", time.time()), exp=d.get("_exp", 86400))
         for k, v in d.items():
             if k in ("_ts", "_exp"):
@@ -190,18 +197,19 @@ class ExpiringTempDict:
             return new_obj
 
     def get(self, key, default=None):
-        v = self.data.get(key, default)
+        with self._lock:
+            v = self.data.get(key, default)
 
-        if isinstance(v, ExpiringTempDict):
-            if v.is_expired():
-                v.clear()
-                v.refresh()
+            if isinstance(v, ExpiringTempDict):
+                if v.is_expired():
+                    v.clear()
+                    v.refresh()
+                return v
+
+            if self.is_expired():
+                return default
+
             return v
-
-        if self.is_expired():
-            return default
-
-        return v
 
     def keys(self):
         return self.data.keys()
@@ -259,22 +267,23 @@ class ExpiringTempDict:
         return str(self.data)
 
     def __contains__(self, item):
-        if item not in self.data:
-            return False
-
-        v = self.data[item]
-
-        if isinstance(v, ExpiringTempDict):
-            if v.is_expired():
-                v.clear()
-                v.refresh()
+        with self._lock:
+            if item not in self.data:
                 return False
+
+            v = self.data[item]
+
+            if isinstance(v, ExpiringTempDict):
+                if v.is_expired():
+                    v.clear()
+                    v.refresh()
+                    return False
+                return True
+
+            if self.is_expired():
+                return False
+
             return True
-
-        if self.is_expired():
-            return False
-
-        return True
 
     def __eq__(self, other):
         if isinstance(other, ExpiringTempDict):
@@ -284,7 +293,7 @@ class ExpiringTempDict:
     def __ne__(self, other):
         return not self.__eq__(other)
 
-    __hash__ = None
+    __hash__ = None  # type: ignore[assignment]
 
     def __bool__(self):
         return bool(self.data)

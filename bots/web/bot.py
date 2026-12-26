@@ -4,6 +4,7 @@ import uuid
 import uvicorn
 
 from bots.web.api import *
+from bots.web.api.auth import websocket_authorized
 from bots.web.client import web_host, available_web_port, forwarded_allow_ips
 from bots.web.config import WebConfig
 from bots.web.context import WebContextManager
@@ -24,6 +25,10 @@ _connected_web_chat_websockets: list[WebSocket] = []
 
 @app.websocket("/ws/chat")
 async def websocket_chat(websocket: WebSocket):
+    # 控制台以超级用户身份执行命令，须先校验来源与令牌再建立连接。
+    if not websocket_authorized(websocket):
+        await websocket.close(code=1008)
+        return
     await websocket.accept()
     _connected_web_chat_websockets.append(websocket)
     Temp.data["web_chat_websocket"] = websocket

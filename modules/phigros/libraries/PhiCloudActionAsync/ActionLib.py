@@ -33,7 +33,7 @@ def checkSessionToken(sessionToken: str, _raise: bool = True) -> bool:
     # 判断 sessionToken 的长度是否为 25 位
     elif len(sessionToken) != 25:
         if _raise:
-            raise ValueError(f"sessionToken 长度错误，应为 25 位，而不是 {len(sessionToken)} 位：{sessionToken}")
+            raise ValueError(f"sessionToken 长度错误，应为 25 位，而不是 {len(sessionToken)} 位。")
 
         else:
             return False
@@ -41,14 +41,14 @@ def checkSessionToken(sessionToken: str, _raise: bool = True) -> bool:
     # 正则匹配判断 sessionToken 是否符合要求
     elif not match(r"^[0-9a-z]{25}$", sessionToken):
         if _raise:
-            raise ValueError(f"sessionToken 不合法，应只有数字与小写字母：{sessionToken}")
+            raise ValueError("sessionToken 不合法，应只有数字与小写字母。")
 
         else:
             return False
 
     # 检查全部通过则是合法 sessionToken
     else:
-        logger.debug(f"sessionToken 正确：{sessionToken}")
+        logger.debug("sessionToken 校验通过。")
         return True
 
 

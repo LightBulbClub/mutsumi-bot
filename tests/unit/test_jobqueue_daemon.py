@@ -113,7 +113,7 @@ async def _run_daemon_once(*, backend: str, mode: str, hub_ready: bool = True):
                 jobqueue_websocket_max_message_bytes=1048576,
                 jobqueue_websocket_command_timeout=10,
             ),
-            mock_config(JobQueueSecretConfig, jobqueue_websocket_token=""),
+            mock_config(JobQueueSecretConfig, jobqueue_websocket_token="daemon-test-token"),
         ):
             try:
                 await daemon.run_bot()
@@ -138,15 +138,20 @@ async def _run_daemon_once(*, backend: str, mode: str, hub_ready: bool = True):
 async def _test_embedded_hub_starts_before_peers():
     context, terminal = await _run_daemon_once(backend="websocket", mode="embedded")
     names = [process.name for process in context.created]
+    if names != ["jobqueue-hub", "test-platform", "server"]:
+        return False
+    hub_secrets = context.created[0].args[2]
+    bot_secret = context.created[1].args[3]
+    server_secret = context.created[2].args[5]
     return (
         isinstance(terminal, SystemExit)
         and terminal.code == 0
-        and names
-        == [
-            "jobqueue-hub",
-            "test-platform",
-            "server",
-        ]
+        # Hub 与各 Peer 子进程拿到的是同一组凭据中的对应一项，且每个进程各不相同。
+        and isinstance(hub_secrets, frozenset)
+        and len(hub_secrets) == 2
+        and bot_secret in hub_secrets
+        and server_secret in hub_secrets
+        and bot_secret != server_secret
     )
 
 

@@ -149,6 +149,33 @@ def _test_expiring_dict_serialization():
         return False
 
 
+def _test_expiring_dict_clear_expired_removes_nested_with_data():
+    try:
+        root = ExpiringTempDict(exp=3600)
+        expired = ExpiringTempDict(exp=0, ts=time.time() - 10, data={"value": 1}, root=False)
+        live = ExpiringTempDict(exp=3600, data={"value": 2}, root=False)
+        root["expired"] = expired
+        root["live"] = live
+        root.clear_expired()
+        return "expired" not in root and "live" in root
+    except Exception:
+        return False
+
+
+def _test_expiring_dict_clear_expired_cleans_expired_root():
+    try:
+        root = ExpiringTempDict(exp=0, ts=time.time() - 10)
+        root["scalar"] = "stale"
+        live = ExpiringTempDict(exp=3600, data={"value": 2}, root=False)
+        expired = ExpiringTempDict(exp=0, ts=time.time() - 10, data={"value": 1}, root=False)
+        root["live"] = live
+        root["expired"] = expired
+        root.clear_expired()
+        return "scalar" not in root and "expired" not in root and "live" in root
+    except Exception:
+        return False
+
+
 @func_case
 async def test_container(tester: Tester):
     """core.utils.container: TokenBucket 和 ExpiringTempDict 测试"""
@@ -163,5 +190,13 @@ async def test_container(tester: Tester):
     await tester.test(_test_expiring_dict_expiry, "ExpiringTempDict 过期测试")
     await tester.test(_test_expiring_dict_nested, "ExpiringTempDict 嵌套测试")
     await tester.test(_test_expiring_dict_serialization, "ExpiringTempDict 序列化测试")
+    await tester.test(
+        _test_expiring_dict_clear_expired_removes_nested_with_data,
+        "ExpiringTempDict 清理过期且含数据的嵌套容器",
+    )
+    await tester.test(
+        _test_expiring_dict_clear_expired_cleans_expired_root,
+        "ExpiringTempDict 清理过期根容器的标量与子容器",
+    )
 
     return tester

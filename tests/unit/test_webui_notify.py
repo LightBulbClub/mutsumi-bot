@@ -161,7 +161,7 @@ async def _test_login_notifies_new_device():
             patch.object(web_auth, "notify_security_event", notify),
         ):
             request = _Request({"password": "password"})
-            result = await inspect.unwrap(web_auth.auth)(request)
+            result = await inspect.unwrap(web_auth.auth)(request, Response())
 
         return (
             "data" in result
@@ -182,7 +182,7 @@ async def _test_login_without_password_notifies_new_device():
             patch.object(web_auth, "notify_security_event", notify),
         ):
             request = _Request({})
-            result = await inspect.unwrap(web_auth.auth)(request)
+            result = await inspect.unwrap(web_auth.auth)(request, Response())
 
         return "data" in result and notify.await_args.args[0] == "new_device_login"
 
@@ -207,7 +207,7 @@ async def _test_password_endpoints_notify():
 
             notify.reset_mock()
             request = _Request({"password": "changed-password"})
-            await inspect.unwrap(web_auth.clear_password)(request)
+            await inspect.unwrap(web_auth.clear_password)(request, Response())
             return notify.await_args.args[0] == "password_removed" and not password_path.exists()
 
 

@@ -651,7 +651,7 @@ async def _(msg: Bot.MessageSession, plate: str, get_list: Annotated[bool, Param
 async def query_plate(msg, plate, get_list=False):
     payload = await get_diving_prober_bind_info(msg)
 
-    if plate in ["真将", "真將"] or (plate[1] == "者" and plate[0] not in ["覇", "霸"]):
+    if plate in ["真将", "真將"] or (len(plate) >= 2 and plate[1] == "者" and plate[0] not in ["覇", "霸"]):
         await msg.finish(I18NContext("maimai.message.plate.plate_not_found"))
 
     if get_list:

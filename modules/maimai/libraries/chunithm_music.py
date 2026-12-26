@@ -156,12 +156,17 @@ class Music(dict):
 
 
 class MusicList(list[Music]):
+    _by_id_index: dict[int, Music] | None = None
+
     def by_id(self, music_id: str) -> Music | None:
-        if is_int(music_id):
+        if not is_int(music_id):
+            return None
+        if self._by_id_index is None or len(self._by_id_index) != len(self):
+            index: dict[int, Music] = {}
             for music in self:
-                if music.id == int(music_id):
-                    return music
-        return None
+                index.setdefault(music.id, music)
+            self._by_id_index = index
+        return self._by_id_index.get(int(music_id))
 
     def by_title(self, music_title: str) -> Music | None:
         target = music_title.lower()
@@ -187,7 +192,6 @@ class MusicList(list[Music]):
         new_list = MusicList()
         for music in self:
             diff2 = diff
-            music = deepcopy(music)
             ret, diff2 = cross(music.level or [], level, diff2)
             if not ret:
                 continue
@@ -203,6 +207,7 @@ class MusicList(list[Music]):
                 continue
             if title_search and title_search.lower() not in music_title_text:
                 continue
+            music = deepcopy(music)
             music.diff = diff2
             new_list.append(music)
         return new_list

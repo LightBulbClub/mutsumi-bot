@@ -20,3 +20,5 @@ ascii_art = r"""
 """
 config_filename = "config.toml"
 dev_mode = str(os.getenv("DEV_MODE")).lower() == "true"
+# 守护进程为每个 Peer 子进程生成的一次性凭据通过该环境变量下发，不写入配置文件。
+PEER_SECRET_ENV = "AKARI_JOBQUEUE_PEER_SECRET"

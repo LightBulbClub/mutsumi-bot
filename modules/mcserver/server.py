@@ -12,7 +12,13 @@ async def query_java_server(address: str, raw: bool = False, showplayer: bool = 
     query_msg = []
     try:
         try:
-            server = JavaServer.lookup(address)
+            server = await JavaServer.async_lookup(address)
+            from . import check_local_address
+
+            host = server.address.host
+            lookup_target = f"[{host}]:{server.address.port}" if ":" in host else f"{host}:{server.address.port}"
+            if await check_local_address(lookup_target):
+                return ""
             status: dict = (await server.async_status()).as_dict()["raw"]
         except TimeoutError:
             host = address.rsplit(":", 1)[0]

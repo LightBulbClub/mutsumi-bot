@@ -124,9 +124,9 @@ class MessageSession:
 
     trigger_msg: str = ""
 
-    matched_msg: Match[str] | tuple[Any, ...] | None = None
+    matched_msg: Match[str] | tuple[str, ...] | None = None
 
-    parsed_msg: dict = field(factory=dict)
+    parsed_msg: dict[str, Any] = field(factory=dict)
 
     # 本次解析命中的选择组字面量，按模板中的出现顺序排列，供参数注入使用
     parsed_choices: list[str] = field(factory=list, repr=False, eq=False)
@@ -191,7 +191,7 @@ class MessageSession:
         return self.session_info
 
     @classmethod
-    async def from_session_info(cls, session: SessionInfo):
+    async def from_session_info(cls, session: SessionInfo) -> "MessageSession":
         """
         从会话信息创建消息会话实例。
 
@@ -223,7 +223,7 @@ class MessageSession:
         callback_id: str | None = None,
         callback_timeout: float | None = SessionTaskManager.CALLBACK_TTL,
         callback_once: bool = False,
-    ) -> FinishedSession:
+    ) -> FinishedSession | None:
         """用于向消息用户返回消息。
 
         :param message_chain: 消息链，若传入 str 则自动创建一条带有 PlainElement 的消息链
@@ -770,6 +770,8 @@ class MessageSession:
             except asyncio.TimeoutError:
                 if send and delete:
                     await send.delete()
+                if released_lease:
+                    await ExecutionLockList.acquire(self, wait=True)
                 raise WaitCancelException
             finally:
                 task_info = SessionTaskManager.remove_task(self)
@@ -782,6 +784,8 @@ class MessageSession:
                 if released_lease and not await ExecutionLockList.acquire(self, wait=True):
                     raise WaitCancelException
                 return confirmed
+            if released_lease:
+                await ExecutionLockList.acquire(self, wait=True)
             raise WaitCancelException
 
     async def wait_next_message(
@@ -820,6 +824,8 @@ class MessageSession:
             except asyncio.TimeoutError:
                 if send and delete:
                     await send.delete()
+                if released_lease:
+                    await ExecutionLockList.acquire(self, wait=True)
                 raise WaitCancelException
             finally:
                 task_info = SessionTaskManager.remove_task(self)
@@ -830,6 +836,8 @@ class MessageSession:
                 if released_lease and not await ExecutionLockList.acquire(self, wait=True):
                     raise WaitCancelException
                 return result
+            if released_lease:
+                await ExecutionLockList.acquire(self, wait=True)
             raise WaitCancelException
 
     async def wait_anyone(
@@ -870,6 +878,8 @@ class MessageSession:
             except asyncio.TimeoutError:
                 if send and delete:
                     await send.delete()
+                if released_lease:
+                    await ExecutionLockList.acquire(self, wait=True)
                 raise WaitCancelException
             finally:
                 task_info = SessionTaskManager.remove_task(self, all_=True)
@@ -879,6 +889,8 @@ class MessageSession:
                 if released_lease and not await ExecutionLockList.acquire(self, wait=True):
                     raise WaitCancelException
                 return task_info["result"]
+            if released_lease:
+                await ExecutionLockList.acquire(self, wait=True)
             raise WaitCancelException
 
     async def wait_reply(
@@ -926,6 +938,8 @@ class MessageSession:
                     await flag.wait()
             except TimeoutError:
                 pass
+            except WaitCancelException:
+                pass
             finally:
                 task_info = SessionTaskManager.remove_task(self, all_=all_)
                 if send and delete:
@@ -940,6 +954,8 @@ class MessageSession:
                 if released_lease and not await ExecutionLockList.acquire(self, wait=True):
                     raise WaitCancelException
                 return result
+            if released_lease:
+                await ExecutionLockList.acquire(self, wait=True)
             raise WaitCancelException
 
     async def sleep(self, s: float):

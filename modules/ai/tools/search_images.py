@@ -43,24 +43,29 @@ search_images_desc = {
 }
 
 
+def _search_sync(query: str, search_results: int) -> list[dict]:
+    results = []
+    with DDGS(proxy=proxy) as ddgs:
+        for result in ddgs.images(
+            query,
+            region="wt-wt",
+            safesearch="on",
+            max_results=search_results * 2,
+        ):
+            results.append(
+                {
+                    "title": result.get("title", ""),
+                    "image_url": result.get("image", ""),
+                    "source_url": result.get("url", ""),
+                }
+            )
+    return results
+
+
 async def search_images(query: str, search_results: int = 5):
     try:
-        results = []
-
-        with DDGS(proxy=proxy) as ddgs:
-            for result in ddgs.images(
-                query,
-                region="wt-wt",
-                safesearch="on",
-                max_results=search_results * 2,
-            ):
-                results.append(
-                    {
-                        "title": result.get("title", ""),
-                        "image_url": result.get("image", ""),
-                        "source_url": result.get("url", ""),
-                    }
-                )
+        # ddgs 是同步客户端，放在事件循环内会阻塞全部会话。
+        results = await asyncio.to_thread(_search_sync, query, search_results)
 
         async def is_accessible(result):
             try:

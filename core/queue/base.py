@@ -6,6 +6,7 @@ import asyncio
 import json
 import math
 import os
+import sys
 import time
 import traceback
 from collections.abc import Awaitable, Callable
@@ -351,10 +352,25 @@ class JobQueueBase:
         tail = limit - len(marker) - head
         return value[:head] + marker + value[-tail:]
 
+    # 调用方栈只保留最近的若干帧、且不读取源码行：逐帧源码行会让每个请求的载荷放大数倍，
+    # 而定位问题只需文件、行号与函数名。数量上限同时约束了跨进程与数据库行的体积。
+    RPC_CALLER_TRACEBACK_FRAMES = 12
+
     @classmethod
     def _capture_caller_traceback(cls) -> str:
-        frames = traceback.format_stack()
-        details = "".join(frames[:-2])
+        stack = traceback.StackSummary.extract(
+            traceback.walk_stack(sys._getframe()),
+            limit=cls.RPC_CALLER_TRACEBACK_FRAMES + 5,
+            lookup_lines=False,
+        )
+        # walk_stack 产生“新→旧”；还原为“旧→新”，剔除采集函数与 JobQueue 包装方法，
+        # 只保留最近的应用帧。
+        stack.reverse()
+        internal_frames = {"_capture_caller_traceback", "call", "submit", "emit_signal", "gather_signal"}
+        frames = [frame for frame in stack if not (frame.filename == __file__ and frame.name in internal_frames)][
+            -cls.RPC_CALLER_TRACEBACK_FRAMES :
+        ]
+        details = "".join(f'  File "{frame.filename}", line {frame.lineno}, in {frame.name}\n' for frame in frames)
         parent = current_request.get()
         if parent is not None and parent.caller_traceback:
             details += (
@@ -547,7 +563,7 @@ class JobQueueBase:
         task_id = str(uuid4())
         deadline = time.time() + cls._request_duration(timeout)
         resolved_target = cls._target_label(target)
-        caller_traceback = cls._capture_caller_traceback()
+        caller_traceback: str | None = cls._capture_caller_traceback()
         future = None
         response_received = False
         try:
@@ -617,7 +633,7 @@ class JobQueueBase:
         task_id = str(uuid4())
         deadline = time.time() + cls._request_duration(timeout)
         resolved_target = cls._target_label(target)
-        caller_traceback = cls._capture_caller_traceback()
+        caller_traceback: str | None = cls._capture_caller_traceback()
         try:
             async with asyncio.timeout(max(0, deadline - time.time())):
                 resolved_target = await cls.resolve_target(target)

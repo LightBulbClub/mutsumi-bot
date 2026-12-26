@@ -1,3 +1,4 @@
+import hashlib
 import random
 import orjson
 from datetime import datetime
@@ -22,10 +23,10 @@ async def tarot(msg: Bot.MessageSession):
     utc_8 = datetime.now(ZoneInfo("Asia/Shanghai"))
     date_str = utc_8.strftime("/%y/%m%d")
     user_name = msg.session_info.sender_name
-    userseed = hash(date_str + user_name)
-    random.seed(userseed)
-    pn = random.randint(0, 1)
-    your_card: dict = random.sample(cards, 1)[0]
+    seed = int.from_bytes(hashlib.sha256(f"{date_str}{user_name}".encode()).digest()[:8], "big")
+    rng = random.Random(seed)
+    pn = rng.randint(0, 1)
+    your_card: dict = rng.sample(cards, 1)[0]
     image = PImage.open(assets / your_card.get("imageName"))
     await msg.send_message(
         [

@@ -3,12 +3,15 @@ import os
 import re
 from collections import defaultdict
 from datetime import datetime
+from pathlib import Path
 
 from fastapi import WebSocket, WebSocketDisconnect
 
 from bots.web.client import app
 from core.constants.path import logs_path
 from core.logger import Logger
+
+from .auth import websocket_authorized
 
 INIT_READ_BYTES = 200 * 1024
 INITIAL_MAX_LINES = 100
@@ -32,11 +35,15 @@ def _extract_timestamp(line: str):
 
 @app.websocket("/ws/logs")
 async def websocket_logs(websocket: WebSocket):
+    # 日志包含会话原文与管理员操作，须先校验来源与令牌再建立连接。
+    if not websocket_authorized(websocket):
+        await websocket.close(code=1008)
+        return
     await websocket.accept()
     current_date = datetime.today().strftime("%Y-%m-%d")
 
-    last_file_pos = defaultdict(int)
-    last_file_size = defaultdict(int)
+    last_file_pos: defaultdict[Path, int] = defaultdict(int)
+    last_file_size: defaultdict[Path, int] = defaultdict(int)
     today_logs = list((logs_path).glob(f"*_{current_date}.log"))
 
     initial_connect = True
@@ -82,7 +89,7 @@ async def websocket_logs(websocket: WebSocket):
                     Logger.exception()
                     continue
 
-                current_entry = None
+                current_entry: str | list[str] | None = None
                 for line in new_loglines_raw:
                     if _log_line_valid(line):
                         if current_entry:

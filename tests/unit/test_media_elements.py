@@ -3,6 +3,7 @@
 import base64
 import os
 import tempfile
+from contextlib import ExitStack
 from io import BytesIO
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
@@ -52,6 +53,14 @@ class _FakeClient:
         return _FakeResponse(self.content)
 
 
+def _patched_download(content: bytes) -> ExitStack:
+    # 私网校验会真实解析域名，单元测试须与 DNS 环境解耦。
+    stack = ExitStack()
+    stack.enter_context(patch("core.builtins.message.elements.private_ip_check", AsyncMock(return_value=None)))
+    stack.enter_context(patch("core.builtins.message.elements.httpx.AsyncClient", return_value=_FakeClient(content)))
+    return stack
+
+
 async def _test_image_element_missing_file_raises() -> bool:
     try:
         await ImageElement.assign("missing-image-fixture.png").get()
@@ -62,7 +71,7 @@ async def _test_image_element_missing_file_raises() -> bool:
 
 async def _test_image_element_get_image_accepts_png() -> bool:
     content = _png_bytes()
-    with patch("core.builtins.message.elements.httpx.AsyncClient", return_value=_FakeClient(content)):
+    with _patched_download(content):
         path = await ImageElement.assign("https://example.com/image.png").get()
     try:
         return Path(path).is_file() and Path(path).read_bytes() == content
@@ -71,8 +80,7 @@ async def _test_image_element_get_image_accepts_png() -> bool:
 
 
 async def _test_image_element_get_image_rejects_non_image() -> bool:
-    client = _FakeClient(b"<html>hotlink protection</html>")
-    with patch("core.builtins.message.elements.httpx.AsyncClient", return_value=client):
+    with _patched_download(b"<html>hotlink protection</html>"):
         try:
             await ImageElement.assign("https://example.com/blocked.png").get()
         except Exception as error:
