@@ -15,6 +15,6 @@ heartbeat_timeout = 5 # 心跳消息回应超时时间。
 
 [bot_web_secret]
 # 客户端的密钥配置部分，此处的值若意外出现在发送的消息中，机器人会尝试拦截。但请务必提防泄露。
-allow_origins = [] # API 服务允许 CORS 的来源列表，设为“*”表示信任所有来源。
+allow_origins = [] # API 服务允许 CORS 与 WebSocket 连接的来源列表，设为“*”表示信任所有来源。
 forwarded_allow_ips = ["127.0.0.1"] # 信任的反向代理来源列表，设为“*”表示信任所有来源。
 jwt_secret = "<Replace me with str value>" # 内置 API 的身份认证密钥，用于签名和验证有效性。
