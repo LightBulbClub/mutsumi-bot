@@ -15,16 +15,14 @@ from core.builtins.message.elements import ImageElement
 from core.config.core import CoreConfig
 from core.i18n import Locale
 from core.logger import Logger
-from core.utils.http import get_url
 from core.utils.image import cb64imglst
-from core.utils.web_render import ElementScreenshotOptions, web_render
+from core.utils.web_render import ElementScreenshotOptions, RawOptions, web_render
 
 from .api import BangumiItem, WEEKLY_DEFAULT_CAP, extract_day_items
 from .config import BangumiConfig
 
 _TEMPLATE_DIR = Path(__file__).parent / "templates"
 _COVER_FETCH_CONCURRENCY = 8
-_COVER_FETCH_TIMEOUT = 10
 _COVER_MAX_BYTES = 2 * 1024 * 1024
 _env = Environment(
     loader=FileSystemLoader(_TEMPLATE_DIR),
@@ -41,21 +39,18 @@ def is_webrender_available() -> bool:
 async def _fetch_cover_data_uri(url: str, semaphore: asyncio.Semaphore) -> tuple[str, str]:
     async with semaphore:
         try:
-            data = await get_url(
-                url,
-                status_code=200,
-                fmt="content",
-                timeout=_COVER_FETCH_TIMEOUT,
-                attempt=1,
-                logging_err_resp=False,
-            )
-            if not isinstance(data, bytes) or not data or len(data) > _COVER_MAX_BYTES:
+            raw = await web_render.get_raw(RawOptions(url=url))
+            data_b64 = raw.get("data")
+            if raw.get("status") != 200 or not isinstance(data_b64, str) or not data_b64:
+                return url, ""
+            data = base64.b64decode(data_b64)
+            if len(data) > _COVER_MAX_BYTES:
                 return url, ""
             detected = filetype.match(data)
             if detected is None or not detected.mime.startswith("image/"):
                 Logger.debug(f"Unsupported bangumi cover type: {url}")
                 return url, ""
-            return url, f"data:{detected.mime};base64,{base64.b64encode(data).decode('ascii')}"
+            return url, f"data:{detected.mime};base64,{data_b64}"
         except Exception:
             Logger.debug(f"Failed to fetch bangumi cover: {url}")
             return url, ""
@@ -66,7 +61,10 @@ async def _embed_covers(urls: set[str]) -> dict[str, str]:
         return {}
     semaphore = asyncio.Semaphore(_COVER_FETCH_CONCURRENCY)
     results = await asyncio.gather(*(_fetch_cover_data_uri(url, semaphore) for url in urls))
-    return {url: data_uri for url, data_uri in results if data_uri}
+    covers = {url: data_uri for url, data_uri in results if data_uri}
+    if urls and not covers:
+        Logger.warning(f"Failed to fetch all {len(urls)} bangumi cover(s); image will use placeholders.")
+    return covers
 
 
 async def render_day_html(

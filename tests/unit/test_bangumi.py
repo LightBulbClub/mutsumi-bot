@@ -141,7 +141,23 @@ def _test_cover_url_validation():
         }
     ]
     items, _, _ = extract_day_items(calendar, 1)
-    return len(items) == 1 and items[0].cover_url == ""
+    if len(items) != 1 or items[0].cover_url != "":
+        return False
+
+    http_calendar = [
+        {
+            "weekday": {"id": 1},
+            "items": [
+                {
+                    "id": 302,
+                    "name": "HTTP Cover",
+                    "images": {"common": "http://lain.bgm.tv/pic/cover/c/x.jpg"},
+                }
+            ],
+        }
+    ]
+    http_items, _, _ = extract_day_items(http_calendar, 1)
+    return len(http_items) == 1 and http_items[0].cover_url == "https://lain.bgm.tv/pic/cover/c/x.jpg"
 
 
 def _test_build_day_message():
@@ -295,12 +311,12 @@ async def _test_render_image_gating_and_fallback():
     locale = Locale("zh_cn")
     prev = Bot.Info.web_render_status
     tiny_b64 = _tiny_png_b64()
-    cover_bytes = base64.b64decode(tiny_b64)
+    cover_response = {"status": 200, "content_type": "image/png", "data": tiny_b64}
     try:
         # WebRender 不可用时不调用截图接口。
         Bot.Info.web_render_status = False
         mock_shot = AsyncMock(return_value=[tiny_b64])
-        with patch("modules.bangumi.render.get_url", AsyncMock(return_value=cover_bytes)):
+        with patch("modules.bangumi.render.web_render.get_raw", AsyncMock(return_value=cover_response)):
             with patch("modules.bangumi.render.web_render.element_screenshot", mock_shot):
                 if await render_day_image(SAMPLE_CALENDAR, 1, locale=locale) is not None:
                     return False
@@ -336,13 +352,17 @@ async def _test_render_image_gating_and_fallback():
 
 async def _test_inline_cover_data():
     locale = Locale("zh_cn")
-    cover_bytes = base64.b64decode(_tiny_png_b64())
-    with patch("modules.bangumi.render.get_url", AsyncMock(return_value=cover_bytes)):
+    tiny_b64 = _tiny_png_b64()
+    cover_response = {"status": 200, "content_type": "image/png", "data": tiny_b64}
+    with patch("modules.bangumi.render.web_render.get_raw", AsyncMock(return_value=cover_response)):
         html = await render_day_html(SAMPLE_CALENDAR, 1, locale=locale, inline_covers=True)
     if "data:image/png;base64," not in html or "https://lain.bgm.tv/pic/cover/c/00/01.jpg" in html:
         return False
 
-    with patch("modules.bangumi.render.get_url", AsyncMock(side_effect=RuntimeError("cover failed"))):
+    with patch(
+        "modules.bangumi.render.web_render.get_raw",
+        AsyncMock(side_effect=RuntimeError("cover failed")),
+    ):
         fallback_html = await render_weekly_html(SAMPLE_CALENDAR, locale=locale, inline_covers=True)
     return "https://lain.bgm.tv/pic/cover/c/00/01.jpg" not in fallback_html and "<span>1</span>" in fallback_html
 

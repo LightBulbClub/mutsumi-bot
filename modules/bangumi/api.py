@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import urlparse
 
 from core.builtins.message.chain import MessageChain
 from core.builtins.message.internal import I18NContext, Plain
@@ -74,8 +75,13 @@ def _extract_cover_url(raw_images: Any) -> str:
         if not isinstance(candidate, str):
             continue
         url = candidate.strip()
-        if url.startswith(("https://", "http://")) and not any(char in url for char in "\"'()\\ \t\r\n"):
-            return url
+        if any(char in url for char in "\"'()\\ \t\r\n"):
+            continue
+        parsed = urlparse(url)
+        hostname = (parsed.hostname or "").lower()
+        if parsed.scheme not in {"http", "https"} or not (hostname == "bgm.tv" or hostname.endswith(".bgm.tv")):
+            continue
+        return parsed._replace(scheme="https").geturl()
     return ""
 
 
