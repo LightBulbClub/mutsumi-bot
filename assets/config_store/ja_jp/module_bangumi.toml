@@ -1,0 +1,11 @@
+# https://toml.io/ja/v1.0.0
+# 注：TOML は Python ではありませんので、ここでは Python の文法を使用しないでください。
+# 例：TOML のブール値は小文字である必要があります。
+
+[module_bangumi]
+# モジュールの設定項目です。ここに入力された値は、メッセージ内にプレーンテキストで表示されます。この部分には機密情報を入力しないでください。
+api_url = "https://api.bgm.tv/calendar" # Bangumi 每日放送 API 地址。
+push_crontab = "0 7 * * *" # 每日定时推送新番放送时间表的 Cron 表达式。
+weekly_push_crontab = "0 7 * * MON" # 每周定时推送本周新番放送时间表的 Cron 表达式。
+max_items_per_day = 0 # 单日最多展示的新番条目数，0 表示不限制。
+render_image = true # WebRender 可用时是否将新番放送时间表合成为图片发送；不可用或渲染失败时自动回退为文本。

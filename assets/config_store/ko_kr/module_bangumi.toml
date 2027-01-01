@@ -1,0 +1,11 @@
+# https://toml.io/ko/v1.0.0
+# 주의: TOML은 Python이 아닙니다. Python 문법을 사용하지 마십시오.
+# 예: TOML의 불리언 값은 반드시 소문자로 작성해야 합니다.
+
+[module_bangumi]
+# 모듈의 구성 섹션입니다. 여기에 입력한 값은 메시지에 일반 텍스트로 표시됩니다. 민감한 정보는 이 섹션에 입력하지 마십시오.
+api_url = "https://api.bgm.tv/calendar" # Bangumi 每日放送 API 地址。
+push_crontab = "0 7 * * *" # 每日定时推送新番放送时间表的 Cron 表达式。
+weekly_push_crontab = "0 7 * * MON" # 每周定时推送本周新番放送时间表的 Cron 表达式。
+max_items_per_day = 0 # 单日最多展示的新番条目数，0 表示不限制。
+render_image = true # WebRender 可用时是否将新番放送时间表合成为图片发送；不可用或渲染失败时自动回退为文本。
