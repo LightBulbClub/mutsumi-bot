@@ -1,9 +1,17 @@
 """bangumi 模块单元测试。"""
 
-from core.builtins.message.elements import I18NContextElement, PlainElement
+import base64
+from io import BytesIO
+from unittest.mock import AsyncMock, patch
+
+from PIL import Image as PILImage
+
+from core.builtins.bot import Bot
+from core.builtins.message.elements import I18NContextElement, ImageElement, PlainElement
+from core.i18n import Locale
 from core.loader import ModulesManager
 from core.scheduler import CronTrigger
-from core.tester import Tester, func_case
+from core.tester import Tester, func_case, mock_config
 from core.tester.mock.http import HTTPMock, MockHTTPResponse
 from core.tester.mock.scheduler import get_scheduled_tasks
 from core.utils.timezone import core_tz
@@ -15,6 +23,21 @@ from modules.bangumi.api import (
     is_weekly_arg,
     parse_weekday_arg,
 )
+from modules.bangumi.config import BangumiConfig
+from modules.bangumi.render import (
+    is_webrender_available,
+    render_day_html,
+    render_day_image,
+    render_weekly_html,
+    render_weekly_image,
+)
+
+
+def _tiny_png_b64() -> str:
+    buf = BytesIO()
+    PILImage.new("RGB", (2, 2), (243, 154, 205)).save(buf, format="PNG")
+    return base64.b64encode(buf.getvalue()).decode("ascii")
+
 
 SAMPLE_CALENDAR = [
     {
@@ -26,12 +49,20 @@ SAMPLE_CALENDAR = [
                 "name": "Original Title One",
                 "name_cn": "中文标题一",
                 "air_date": "2027-01-04",
+                "images": {
+                    "common": "https://lain.bgm.tv/pic/cover/c/00/01.jpg",
+                    "medium": "https://lain.bgm.tv/pic/cover/m/00/01.jpg",
+                },
             },
             {
                 "id": 102,
                 "name": "Fallback Japanese Title",
                 "name_cn": "   ",
                 "air_date": "",
+                "images": {
+                    "common": "javascript:alert(1)",
+                    "large": "https://lain.bgm.tv/pic/cover/l/00/02.jpg",
+                },
             },
             {
                 "id": 103,
@@ -78,13 +109,39 @@ def _test_extract_day_items():
     if total != 2 or omitted != 0 or len(items) != 2:
         return False
     first, second = items
-    if first.title != "中文标题一" or first.url != "https://bgm.tv/subject/101" or first.air_date != "2027-01-04":
+    if (
+        first.title != "中文标题一"
+        or first.url != "https://bgm.tv/subject/101"
+        or first.air_date != "2027-01-04"
+        or first.cover_url != "https://lain.bgm.tv/pic/cover/c/00/01.jpg"
+    ):
         return False
-    if second.title != "Fallback Japanese Title" or second.url != "https://bgm.tv/subject/102":
+    if (
+        second.title != "Fallback Japanese Title"
+        or second.url != "https://bgm.tv/subject/102"
+        or second.cover_url != "https://lain.bgm.tv/pic/cover/l/00/02.jpg"
+    ):
         return False
 
     limited, omitted_limited, total_limited = extract_day_items(SAMPLE_CALENDAR, 1, max_items=1)
     return len(limited) == 1 and omitted_limited == 1 and total_limited == 2
+
+
+def _test_cover_url_validation():
+    calendar = [
+        {
+            "weekday": {"id": 1},
+            "items": [
+                {
+                    "id": 301,
+                    "name": "Unsafe Cover",
+                    "images": {"common": "https://example.test/a.jpg');background:url(javascript:alert(1)"},
+                }
+            ],
+        }
+    ]
+    items, _, _ = extract_day_items(calendar, 1)
+    return len(items) == 1 and items[0].cover_url == ""
 
 
 def _test_build_day_message():
@@ -180,15 +237,130 @@ def _test_invalid_crontab_fallback():
     return fields["minute"] == "0" and fields["hour"] == "7" and fields["day_of_week"] == "mon"
 
 
+def _test_webrender_availability_flags():
+    prev = Bot.Info.web_render_status
+    try:
+        Bot.Info.web_render_status = False
+        if is_webrender_available():
+            return False
+        Bot.Info.web_render_status = True
+        if not is_webrender_available():
+            return False
+        with mock_config(BangumiConfig, render_image=False):
+            return not is_webrender_available()
+    finally:
+        Bot.Info.web_render_status = prev
+
+
+async def _test_render_html_templates():
+    locale = Locale("zh_cn")
+    xss_calendar = [
+        {
+            "weekday": {"id": 1},
+            "items": [
+                {
+                    "id": 201,
+                    "name": "Raw <script>alert(1)</script>",
+                    "name_cn": "测试番剧 <b>1</b>",
+                    "air_date": "2027-01-04",
+                    "images": {"common": "https://lain.bgm.tv/pic/cover/c/x.jpg"},
+                }
+            ],
+        }
+    ]
+    day_html = await render_day_html(xss_calendar, 1, locale=locale, is_today=True, dark_mode=True)
+    if (
+        "今日新番放送（星期一，共 1 部）" not in day_html
+        or "https://lain.bgm.tv/pic/cover/c/x.jpg" not in day_html
+        or "<script>alert(1)</script>" in day_html
+        or "&lt;script&gt;alert(1)&lt;/script&gt;" not in day_html
+        or "--text-color: #e9e4ea;" not in day_html
+    ):
+        return False
+
+    empty_html = await render_day_html(SAMPLE_CALENDAR, 2, locale=locale)
+    if "星期二暂无新番放送。" not in empty_html:
+        return False
+
+    weekly_html = await render_weekly_html(SAMPLE_CALENDAR, locale=locale, max_items=1)
+    return (
+        "本周新番放送时间表" in weekly_html
+        and "星期一（2 部）" in weekly_html
+        and "……其余 1 部已省略。" in weekly_html
+        and "星期二暂无新番放送。" in weekly_html
+    )
+
+
+async def _test_render_image_gating_and_fallback():
+    locale = Locale("zh_cn")
+    prev = Bot.Info.web_render_status
+    tiny_b64 = _tiny_png_b64()
+    cover_bytes = base64.b64decode(tiny_b64)
+    try:
+        # WebRender 不可用时不调用截图接口。
+        Bot.Info.web_render_status = False
+        mock_shot = AsyncMock(return_value=[tiny_b64])
+        with patch("modules.bangumi.render.get_url", AsyncMock(return_value=cover_bytes)):
+            with patch("modules.bangumi.render.web_render.element_screenshot", mock_shot):
+                if await render_day_image(SAMPLE_CALENDAR, 1, locale=locale) is not None:
+                    return False
+                if await render_weekly_image(SAMPLE_CALENDAR, locale=locale) is not None:
+                    return False
+                if mock_shot.await_count != 0:
+                    return False
+
+            # WebRender 可用时返回 ImageElement 列表。
+            Bot.Info.web_render_status = True
+            with patch("modules.bangumi.render.web_render.element_screenshot", mock_shot):
+                day_imgs = await render_day_image(SAMPLE_CALENDAR, 1, locale=locale)
+                weekly_imgs = await render_weekly_image(SAMPLE_CALENDAR, locale=locale)
+                if not day_imgs or not isinstance(day_imgs[0], ImageElement):
+                    return False
+                if not weekly_imgs or not isinstance(weekly_imgs[0], ImageElement):
+                    return False
+                if mock_shot.await_count != 2:
+                    return False
+
+            # 截图异常或返回空结果时返回 None，由调用方回退文本。
+            with patch(
+                "modules.bangumi.render.web_render.element_screenshot",
+                AsyncMock(side_effect=RuntimeError("boom")),
+            ):
+                if await render_day_image(SAMPLE_CALENDAR, 1, locale=locale) is not None:
+                    return False
+            with patch("modules.bangumi.render.web_render.element_screenshot", AsyncMock(return_value=[])):
+                return await render_weekly_image(SAMPLE_CALENDAR, locale=locale) is None
+    finally:
+        Bot.Info.web_render_status = prev
+
+
+async def _test_inline_cover_data():
+    locale = Locale("zh_cn")
+    cover_bytes = base64.b64decode(_tiny_png_b64())
+    with patch("modules.bangumi.render.get_url", AsyncMock(return_value=cover_bytes)):
+        html = await render_day_html(SAMPLE_CALENDAR, 1, locale=locale, inline_covers=True)
+    if "data:image/png;base64," not in html or "https://lain.bgm.tv/pic/cover/c/00/01.jpg" in html:
+        return False
+
+    with patch("modules.bangumi.render.get_url", AsyncMock(side_effect=RuntimeError("cover failed"))):
+        fallback_html = await render_weekly_html(SAMPLE_CALENDAR, locale=locale, inline_covers=True)
+    return "https://lain.bgm.tv/pic/cover/c/00/01.jpg" not in fallback_html and "<span>1</span>" in fallback_html
+
+
 @func_case
 async def test_bangumi_unit(tester: Tester):
     """bangumi 模块纯逻辑与调度配置测试"""
     await tester.test(_test_is_weekly_arg, "整周查询参数识别测试")
     await tester.test(_test_parse_weekday_arg, "星期参数解析测试")
     await tester.test(_test_extract_day_items, "单日条目提取与截断测试")
+    await tester.test(_test_cover_url_validation, "封面 URL 注入防护测试")
     await tester.test(_test_build_day_message, "单日消息链拼装测试")
     await tester.test(_test_build_weekly_message, "每周消息链拼装测试")
     await tester.test(_test_fetch_calendar_with_mock, "fetch_calendar 离线 mock 测试")
     await tester.test(_test_schedule_triggers_registered, "每日与每周 CronTrigger 注册测试")
     await tester.test(_test_invalid_crontab_fallback, "非法 Cron 表达式回退测试")
+    await tester.test(_test_webrender_availability_flags, "WebRender 可用性开关判断测试")
+    await tester.test(_test_render_html_templates, "单日与每周 HTML 模板渲染与转义测试")
+    await tester.test(_test_render_image_gating_and_fallback, "WebRender 门禁与异常回退测试")
+    await tester.test(_test_inline_cover_data, "图片渲染内嵌封面与失败占位测试")
     return tester

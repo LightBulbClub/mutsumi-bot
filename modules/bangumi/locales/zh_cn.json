@@ -1,7 +1,7 @@
 {
     "bangumi.help.desc": "查询并每日、每周定时推送新番放送时间表。",
-    "bangumi.help.command": "查询今日或指定星期的新番放送时间表（支持 1～7、周一～周日、today、week、all）",
-    "bangumi.help.weekly": "主动获取本周新番放送时间表（与每周推送内容一致）",
+    "bangumi.help.command": "查询今日或指定星期的新番放送时间表（可选参数包括：1～7、周一～周日、today、week、all）",
+    "bangumi.help.weekly": "获取本周新番放送时间表",
     "bangumi.message.weekly_header": "本周新番放送时间表",
     "bangumi.message.truncated": "……其余 ${count} 部已省略。",
     "bangumi.message.item": "${index}. ${title}",
@@ -34,10 +34,14 @@
     "bangumi.message.empty.5": "星期五暂无新番放送。",
     "bangumi.message.empty.6": "星期六暂无新番放送。",
     "bangumi.message.empty.7": "星期日暂无新番放送。",
-    "bangumi.error.invalid_day": "无法识别该星期参数，请使用 1～7、周一～周日、today、week 或 all。",
+    "bangumi.error.invalid_day": "无法识别该参数，请使用 1～7、周一～周日、today、week 或 all。",
     "bangumi.error.fetch_failed": "获取新番放送时间表失败，请稍后重试。",
+    "bangumi.render.air_date": "首播 ${date}",
+    "bangumi.render.total_badge": "共 ${count} 部",
+    "bangumi.render.source": "数据来源：Bangumi (bgm.tv)",
     "config.comments.module_bangumi.api_url": "Bangumi 每日放送 API 地址。",
-    "config.comments.module_bangumi.push_crontab": "每日定时推送新番放送时间表的 Cron 表达式（基于核心默认时区）。",
-    "config.comments.module_bangumi.weekly_push_crontab": "每周定时推送本周新番放送时间表的 Cron 表达式（基于核心默认时区）。",
-    "config.comments.module_bangumi.max_items_per_day": "单日最多展示的新番条目数，0 表示不限制。"
+    "config.comments.module_bangumi.push_crontab": "每日定时推送新番放送时间表的 Cron 表达式。",
+    "config.comments.module_bangumi.weekly_push_crontab": "每周定时推送本周新番放送时间表的 Cron 表达式。",
+    "config.comments.module_bangumi.max_items_per_day": "单日最多展示的新番条目数，0 表示不限制。",
+    "config.comments.module_bangumi.render_image": "WebRender 可用时是否将新番放送时间表合成为图片发送；不可用或渲染失败时自动回退为文本。"
 }

@@ -1,9 +1,17 @@
 """每日新番放送时间表查询与定时推送模块。"""
 
+from collections.abc import Awaitable, Callable
+from typing import Any
+
+from core.alive import Alive
 from core.builtins.bot import Bot
+from core.builtins.message.chain import MessageChain, PlatformMessageChain
+from core.builtins.message.elements import ImageElement
 from core.builtins.message.internal import I18NContext
+from core.builtins.session.info import FetchedSessionInfo
 from core.component import module
 from core.config.core import CoreConfig
+from core.i18n import Locale
 from core.logger import Logger
 from core.scheduler import CronTrigger
 from core.utils.timezone import core_now
@@ -16,6 +24,7 @@ from .api import (
     parse_weekday_arg,
 )
 from .config import BangumiConfig
+from .render import is_webrender_available, render_day_image, render_weekly_image
 
 DEFAULT_PUSH_CRONTAB = "0 7 * * *"
 DEFAULT_WEEKLY_PUSH_CRONTAB = "0 7 * * MON"
@@ -50,10 +59,79 @@ def _configured_max_items() -> int:
     return raw if isinstance(raw, int) and not isinstance(raw, bool) else 0
 
 
+async def _post_schedule_message(
+    sessions: list[FetchedSessionInfo],
+    text_chain: MessageChain,
+    render_images: Callable[[Locale, bool], Awaitable[list[ImageElement] | None]],
+) -> None:
+    if not is_webrender_available():
+        await Bot.post_message("bangumi", text_chain, session_list=sessions)
+        return
+
+    image_cache: dict[tuple[str, bool], list[ImageElement] | None] = {}
+    for group in await Bot.group_sessions_by_channel(sessions):
+        live_hops = [hop for hop in group if Alive.is_alive(hop.client_name)]
+        if not live_hops:
+            continue
+        head = live_hops[0]
+        if not head.support_image:
+            await Bot.post_message("bangumi", text_chain, session_list=group)
+            continue
+
+        cache_key = (head.locale.locale, bool(head.dark_mode))
+        if cache_key not in image_cache:
+            image_cache[cache_key] = await render_images(head.locale, bool(head.dark_mode))
+        images = image_cache[cache_key]
+        if images:
+            # 仅对队首所在平台形态派发图片，跨平台回退跳点仍回落至文本链。
+            message: MessageChain | PlatformMessageChain = PlatformMessageChain.assign(
+                {head.target_from: MessageChain.assign(images), "default": text_chain}
+            )
+            await Bot.post_message("bangumi", message, session_list=group)
+        else:
+            await Bot.post_message("bangumi", text_chain, session_list=group)
+
+
+def _build_day_renderer(
+    calendar: list[dict[str, Any]],
+    weekday_id: int,
+    *,
+    is_today: bool,
+    max_items: int,
+) -> Callable[[Locale, bool], Awaitable[list[ImageElement] | None]]:
+    async def _render(locale: Locale, dark_mode: bool) -> list[ImageElement] | None:
+        return await render_day_image(
+            calendar,
+            weekday_id,
+            locale=locale,
+            is_today=is_today,
+            max_items=max_items,
+            dark_mode=dark_mode,
+        )
+
+    return _render
+
+
+def _build_weekly_renderer(
+    calendar: list[dict[str, Any]],
+    *,
+    max_items: int,
+) -> Callable[[Locale, bool], Awaitable[list[ImageElement] | None]]:
+    async def _render(locale: Locale, dark_mode: bool) -> list[ImageElement] | None:
+        return await render_weekly_image(
+            calendar,
+            locale=locale,
+            max_items=max_items,
+            dark_mode=dark_mode,
+        )
+
+    return _render
+
+
 bangumi = module(
     "bangumi",
     alias=["bgm", "anime", "xinfan"],
-    developers=["AkariBot"],
+    developers=["cloudw233"],
     desc="{I18N:bangumi.help.desc}",
     doc=True,
     rss=True,
@@ -69,6 +147,48 @@ async def _fetch_calendar_for_command(msg: Bot.MessageSession):
         else:
             Logger.warning("Failed to fetch bangumi calendar.")
         await msg.finish(I18NContext("bangumi.error.fetch_failed"))
+
+
+async def _finish_day_schedule(
+    msg: Bot.MessageSession,
+    calendar: list[dict[str, Any]],
+    weekday_id: int,
+    *,
+    is_today: bool,
+    max_items: int,
+) -> None:
+    text_chain = build_day_message(calendar, weekday_id, is_today=is_today, max_items=max_items)
+    if msg.session_info.support_image and is_webrender_available():
+        images = await render_day_image(
+            calendar,
+            weekday_id,
+            locale=msg.session_info.locale,
+            is_today=is_today,
+            max_items=max_items,
+            dark_mode=bool(msg.session_info.dark_mode),
+        )
+        if images:
+            await msg.finish(MessageChain.assign(images))
+    await msg.finish(text_chain)
+
+
+async def _finish_weekly_schedule(
+    msg: Bot.MessageSession,
+    calendar: list[dict[str, Any]],
+    *,
+    max_items: int,
+) -> None:
+    text_chain = build_weekly_message(calendar, max_items=max_items)
+    if msg.session_info.support_image and is_webrender_available():
+        images = await render_weekly_image(
+            calendar,
+            locale=msg.session_info.locale,
+            max_items=max_items,
+            dark_mode=bool(msg.session_info.dark_mode),
+        )
+        if images:
+            await msg.finish(MessageChain.assign(images))
+    await msg.finish(text_chain)
 
 
 @bangumi.command("[<day>] {{I18N:bangumi.help.command}}")
@@ -90,19 +210,17 @@ async def _(msg: Bot.MessageSession, day: str | None = None):
     calendar = await _fetch_calendar_for_command(msg)
     max_items = _configured_max_items()
     if is_weekly:
-        chain = build_weekly_message(calendar, max_items=max_items)
-    else:
-        assert weekday_id is not None
-        chain = build_day_message(calendar, weekday_id, is_today=is_today, max_items=max_items)
-    await msg.finish(chain)
+        await _finish_weekly_schedule(msg, calendar, max_items=max_items)
+        return
+
+    assert weekday_id is not None
+    await _finish_day_schedule(msg, calendar, weekday_id, is_today=is_today, max_items=max_items)
 
 
-# 独立注册 week 子命令，使帮助文档显式展示每周推送的主动查询入口。
 @bangumi.command("week {{I18N:bangumi.help.weekly}}", priority=2)
 async def _(msg: Bot.MessageSession):
     calendar = await _fetch_calendar_for_command(msg)
-    chain = build_weekly_message(calendar, max_items=_configured_max_items())
-    await msg.finish(chain)
+    await _finish_weekly_schedule(msg, calendar, max_items=_configured_max_items())
 
 
 @bangumi.schedule(_build_cron_trigger(BangumiConfig.push_crontab, DEFAULT_PUSH_CRONTAB, "push_crontab"))
@@ -112,8 +230,13 @@ async def _():
         return
 
     weekday_id = core_now().isoweekday()
-    chain = build_day_message(calendar, weekday_id, is_today=True, max_items=_configured_max_items())
-    await Bot.post_message("bangumi", chain, session_list=sessions)
+    max_items = _configured_max_items()
+    chain = build_day_message(calendar, weekday_id, is_today=True, max_items=max_items)
+    await _post_schedule_message(
+        sessions,
+        chain,
+        _build_day_renderer(calendar, weekday_id, is_today=True, max_items=max_items),
+    )
     Logger.info(f"Pushed daily bangumi schedule for weekday {weekday_id} to {len(sessions)} session(s).")
 
 
@@ -125,6 +248,11 @@ async def _():
     if not sessions or calendar is None:
         return
 
-    chain = build_weekly_message(calendar, max_items=_configured_max_items())
-    await Bot.post_message("bangumi", chain, session_list=sessions)
+    max_items = _configured_max_items()
+    chain = build_weekly_message(calendar, max_items=max_items)
+    await _post_schedule_message(
+        sessions,
+        chain,
+        _build_weekly_renderer(calendar, max_items=max_items),
+    )
     Logger.info(f"Pushed weekly bangumi schedule to {len(sessions)} session(s).")

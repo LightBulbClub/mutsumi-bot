@@ -66,6 +66,19 @@ _WEEKDAY_ALIASES: dict[str, int] = {
 _WEEKLY_ALIASES = frozenset({"all", "week", "weekly", "本周", "整周", "一周", "周表", "周报"})
 
 
+def _extract_cover_url(raw_images: Any) -> str:
+    if not isinstance(raw_images, dict):
+        return ""
+    for key in ("common", "medium", "large", "small", "grid"):
+        candidate = raw_images.get(key)
+        if not isinstance(candidate, str):
+            continue
+        url = candidate.strip()
+        if url.startswith(("https://", "http://")) and not any(char in url for char in "\"'()\\ \t\r\n"):
+            return url
+    return ""
+
+
 @dataclass(frozen=True)
 class BangumiItem:
     """规范化后的单个放送条目。"""
@@ -75,6 +88,7 @@ class BangumiItem:
     original_name: str
     air_date: str
     url: str
+    cover_url: str = ""
 
 
 def is_weekly_arg(raw: str) -> bool:
@@ -142,6 +156,7 @@ def extract_day_items(
                 original_name=name.strip(),
                 air_date=air_date,
                 url=url,
+                cover_url=_extract_cover_url(raw.get("images")),
             )
         )
 

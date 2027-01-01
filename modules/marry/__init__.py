@@ -12,14 +12,14 @@ wif = module(
     "wife",
     {"waifu": "wife", "jrlp": "wife", "hlp": "wife change"},
     "获取今日二次元老婆",
-    developers=["haoye_qwq"],
+    developers=["cloudw233"],
 )
 
 hsb = module(
     "husband",
     {"jrlg": "husband", "hlg": "husband change"},
     "获取今日二次元老公",
-    developers=["haoye_qwq"],
+    developers=["cloudw233"],
 )
 
 assets = assets_path / "modules"

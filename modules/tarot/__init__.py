@@ -10,7 +10,7 @@ from core.builtins.message.internal import Plain, Image
 from core.component import module
 from core.constants import assets_path
 
-trt = module("tarot", desc="今日塔罗牌🥳", developers=["haoye_qwq"])
+trt = module("tarot", desc="今日塔罗牌🥳", developers=["cloudw233"])
 
 assets = assets_path / "modules" / "tarot"
 

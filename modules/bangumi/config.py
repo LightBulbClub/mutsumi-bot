@@ -7,3 +7,4 @@ class BangumiConfig:
     push_crontab: str = "0 7 * * *"
     weekly_push_crontab: str = "0 7 * * MON"
     max_items_per_day: int = 0
+    render_image: bool = True

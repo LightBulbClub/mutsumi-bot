@@ -1,0 +1,386 @@
+<!DOCTYPE html>
+<html lang="{{ locale_code }}">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>{{ title }}</title>
+    <link rel="preconnect" href="{{ 'https://fonts.font.im' if use_font_mirror else 'https://fonts.googleapis.com' }}">
+    <link rel="preconnect" href="{{ 'https://fonts.font.im' if use_font_mirror else 'https://fonts.googleapis.com' }}" crossorigin>
+    <link
+        href="{{ 'https://fonts.font.im' if use_font_mirror else 'https://fonts.googleapis.com' }}/css2?family=Noto+Sans+HK:wght@400;700&family=Noto+Sans+JP:wght@400;700&family=Noto+Sans+KR:wght@400;700&family=Noto+Sans+SC:wght@400;700&family=Noto+Sans+TC:wght@400;700&display=swap"
+        rel="stylesheet">
+    <style>
+        :root {
+            {% if dark_mode %}
+            --text-color: #e9e4ea;
+            --muted-color: #b4a7b8;
+            --brand-pink: #d987bd;
+            --brand-lilac: #a982d6;
+            --brand-ink: #f5bde2;
+            --brand-bg-start: #2a1f29;
+            --brand-bg-end: #211d2e;
+            --brand-dot: rgba(245, 172, 217, .07);
+            --card-bg: rgba(34, 28, 42, .86);
+            --card-border: rgba(217, 135, 189, .24);
+            --chip-bg: rgba(217, 135, 189, .18);
+            --chip-fg: #f7c7e7;
+            --slot-bg-start: #4a334c;
+            --slot-bg-end: #342c4c;
+            --slot-fg: #d9b8d4;
+            --panel-bg: rgba(30, 24, 38, .82);
+            --panel-border: rgba(169, 130, 214, .22);
+            {% else %}
+            --text-color: #3d2a3a;
+            --muted-color: #7d667a;
+            --brand-pink: #f39acd;
+            --brand-lilac: #cf97f3;
+            --brand-ink: #b5509a;
+            --brand-bg-start: #fff4fa;
+            --brand-bg-end: #f6eeff;
+            --brand-dot: rgba(243, 154, 205, .16);
+            --card-bg: rgba(255, 255, 255, .90);
+            --card-border: rgba(243, 154, 205, .36);
+            --chip-bg: #fce6f3;
+            --chip-fg: #a13f87;
+            --slot-bg-start: #fbd8ee;
+            --slot-bg-end: #e9dafd;
+            --slot-fg: #9f5b93;
+            --panel-bg: rgba(255, 255, 255, .84);
+            --panel-border: rgba(207, 151, 243, .36);
+            {% endif %}
+            --dash: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='6'%3E%3Cline x1='3' y1='3' x2='15' y2='3' stroke='black' stroke-width='6' stroke-linecap='round'/%3E%3C/svg%3E");
+        }
+
+        * {
+            box-sizing: border-box;
+        }
+
+        html, body {
+            margin: 0;
+            padding: 0;
+            font-family: 'Noto Sans SC', 'Noto Sans HK', 'Noto Sans TC', 'Noto Sans JP', 'Noto Sans KR', sans-serif;
+            background: transparent;
+        }
+
+        .botbox {
+            position: relative;
+            width: {{ '900px' if mode == 'weekly' else '780px' }};
+            zoom: 2;
+            padding: 24px 26px 20px;
+            color: var(--text-color);
+            line-height: 1.45;
+            background:
+                radial-gradient(var(--brand-dot) 1.5px, transparent 1.8px) 0 0 / 14px 14px,
+                linear-gradient(135deg, var(--brand-bg-start), var(--brand-bg-end));
+            overflow: hidden;
+        }
+
+        .header {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 14px;
+        }
+
+        .title {
+            margin: 0;
+            font-size: 26px;
+            font-weight: 700;
+            color: var(--brand-ink);
+            letter-spacing: 0.3px;
+        }
+
+        .badge {
+            flex-shrink: 0;
+            padding: 4px 12px;
+            border-radius: 999px;
+            font-size: 13px;
+            font-weight: 700;
+            background: var(--chip-bg);
+            color: var(--chip-fg);
+            border: 1px solid var(--card-border);
+        }
+
+        .divider {
+            height: 6px;
+            margin: 14px 0 18px;
+            border: 0;
+            background-color: var(--brand-pink);
+            opacity: .6;
+            -webkit-mask: var(--dash) left center / 24px 6px round no-repeat;
+            mask: var(--dash) left center / 24px 6px round no-repeat;
+        }
+
+        .day-grid {
+            display: grid;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            gap: 12px;
+        }
+
+        .anime-card {
+            display: flex;
+            align-items: stretch;
+            gap: 12px;
+            padding: 10px;
+            border-radius: 14px;
+            background: var(--card-bg);
+            border: 1px solid var(--card-border);
+            box-shadow: 0 2px 8px rgba(130, 70, 120, 0.08);
+        }
+
+        .cover-slot {
+            position: relative;
+            flex-shrink: 0;
+            width: 64px;
+            height: 90px;
+            border-radius: 9px;
+            overflow: hidden;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            background: linear-gradient(145deg, var(--slot-bg-start), var(--slot-bg-end));
+            background-position: center;
+            background-size: cover;
+            background-repeat: no-repeat;
+            color: var(--slot-fg);
+            font-weight: 700;
+            font-size: 16px;
+        }
+
+        .anime-meta {
+            min-width: 0;
+            flex: 1;
+            display: flex;
+            flex-direction: column;
+            justify-content: space-between;
+            gap: 6px;
+        }
+
+        .anime-title {
+            font-size: 15px;
+            font-weight: 700;
+            color: var(--text-color);
+            display: -webkit-box;
+            -webkit-line-clamp: 2;
+            -webkit-box-orient: vertical;
+            overflow: hidden;
+            word-break: break-word;
+        }
+
+        .anime-origin {
+            font-size: 12px;
+            color: var(--muted-color);
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+
+        .meta-row {
+            display: flex;
+            align-items: center;
+            flex-wrap: wrap;
+            gap: 6px;
+        }
+
+        .meta-chip {
+            display: inline-block;
+            padding: 2px 8px;
+            border-radius: 999px;
+            font-size: 11px;
+            background: var(--chip-bg);
+            color: var(--chip-fg);
+        }
+
+        .weekly-grid {
+            display: grid;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            gap: 12px;
+        }
+
+        .day-panel {
+            padding: 12px 14px;
+            border-radius: 14px;
+            background: var(--panel-bg);
+            border: 1px solid var(--panel-border);
+            box-shadow: 0 2px 8px rgba(130, 70, 120, 0.06);
+        }
+
+        .day-panel.span-full {
+            grid-column: span 2;
+        }
+
+        .day-panel-header {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            margin-bottom: 10px;
+            padding-bottom: 6px;
+            border-bottom: 1px dashed var(--card-border);
+        }
+
+        .day-panel-title {
+            font-size: 15px;
+            font-weight: 700;
+            color: var(--brand-ink);
+        }
+
+        .weekly-list {
+            display: flex;
+            flex-direction: column;
+            gap: 7px;
+        }
+
+        .day-panel.span-full .weekly-list {
+            display: grid;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            gap: 8px 14px;
+        }
+
+        .weekly-item {
+            display: flex;
+            align-items: center;
+            gap: 9px;
+            min-width: 0;
+        }
+
+        .mini-cover {
+            position: relative;
+            flex-shrink: 0;
+            width: 28px;
+            height: 38px;
+            border-radius: 5px;
+            overflow: hidden;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            background: linear-gradient(145deg, var(--slot-bg-start), var(--slot-bg-end));
+            background-position: center;
+            background-size: cover;
+            background-repeat: no-repeat;
+            color: var(--slot-fg);
+            font-size: 11px;
+            font-weight: 700;
+        }
+
+        .weekly-title {
+            font-size: 13px;
+            color: var(--text-color);
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+
+        .empty-box {
+            padding: 24px 16px;
+            border-radius: 14px;
+            text-align: center;
+            font-size: 15px;
+            color: var(--muted-color);
+            background: var(--card-bg);
+            border: 1px dashed var(--card-border);
+        }
+
+        .weekly-empty {
+            font-size: 13px;
+            color: var(--muted-color);
+            padding: 4px 0;
+        }
+
+        .truncated-note {
+            margin-top: 10px;
+            font-size: 12px;
+            color: var(--muted-color);
+            text-align: right;
+        }
+
+        .footer {
+            margin-top: 16px;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            font-size: 12px;
+            color: var(--muted-color);
+        }
+    </style>
+</head>
+<body>
+    <div class="botbox">
+        <div class="header">
+            <h1 class="title">{{ title }}</h1>
+            {% if badge %}
+            <span class="badge">{{ badge }}</span>
+            {% endif %}
+        </div>
+        <hr class="divider">
+
+        {% if mode == "day" %}
+            {% if items %}
+            <div class="day-grid">
+                {% for item in items %}
+                <div class="anime-card">
+                    <div class="cover-slot"{% if item.cover_url %} style="background-image: url('{{ item.cover_url }}');"{% endif %}>
+                        {% if not item.cover_url %}
+                        <span>#{{ loop.index }}</span>
+                        {% endif %}
+                    </div>
+                    <div class="anime-meta">
+                        <div>
+                            <div class="anime-title">{{ item.title }}</div>
+                            {% if item.original_name and item.original_name != item.title %}
+                            <div class="anime-origin">{{ item.original_name }}</div>
+                            {% endif %}
+                        </div>
+                        <div class="meta-row">
+                            <span class="meta-chip">#{{ loop.index }}</span>
+                            {% if item.air_date_label %}
+                            <span class="meta-chip">{{ item.air_date_label }}</span>
+                            {% endif %}
+                        </div>
+                    </div>
+                </div>
+                {% endfor %}
+            </div>
+            {% if truncated_text %}
+            <div class="truncated-note">{{ truncated_text }}</div>
+            {% endif %}
+            {% else %}
+            <div class="empty-box">{{ empty_text }}</div>
+            {% endif %}
+        {% else %}
+            <div class="weekly-grid">
+                {% for day in days %}
+                <div class="day-panel{% if loop.last %} span-full{% endif %}">
+                    <div class="day-panel-header">
+                        <span class="day-panel-title">{{ day.header }}</span>
+                    </div>
+                    {% if day["items"] %}
+                    <div class="weekly-list">
+                        {% for item in day["items"] %}
+                        <div class="weekly-item">
+                            <div class="mini-cover"{% if item.cover_url %} style="background-image: url('{{ item.cover_url }}');"{% endif %}>
+                                {% if not item.cover_url %}
+                                <span>{{ loop.index }}</span>
+                                {% endif %}
+                            </div>
+                            <div class="weekly-title">{{ item.title }}</div>
+                        </div>
+                        {% endfor %}
+                    </div>
+                    {% if day.truncated_text %}
+                    <div class="truncated-note">{{ day.truncated_text }}</div>
+                    {% endif %}
+                    {% else %}
+                    <div class="weekly-empty">{{ day.empty_text }}</div>
+                    {% endif %}
+                </div>
+                {% endfor %}
+            </div>
+        {% endif %}
+
+        <div class="footer">
+            <span>{{ footer_source }}</span>
+            <span>AkariBot</span>
+        </div>
+    </div>
+</body>
+</html>
